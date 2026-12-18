@@ -171,13 +171,17 @@ observatory_api_requests_total 42
 `?format=json` returns the same counters in the standard report envelope:
 
 ```json
-{ "schema_version": "1.0", "kind": "metrics", "tool": "stellar-contract-platform", "version": "0.1.0", "data": { "requests_total": 42, "analyses_total": 7, "errors_total": 3, "rate_limited_total": 0 } }
+{ "schema_version": "1.0", "kind": "metrics", "tool": "stellar-contract-platform", "version": "0.1.0", "data": { "requests_total": 42, "analyses_total": 7, "errors_total": 3, "rate_limited_total": 0, "auth_failures_total": 1, "requests_by_route_status": { "/api/v1/health 200": 40, "/api/v1/metrics 200": 2 } } }
 ```
 
 Counters are process-local and monotonic. They cover every handled request,
-successful contract analyses, responses with a `4xx`/`5xx` status, and requests
-rejected by the rate limiter. The exposition is deterministic and contains no
-secrets.
+successful contract analyses, responses with a `4xx`/`5xx` status, requests
+rejected by the rate limiter, and authentication failures (`401`). The
+`requests_by_route_status` keys use normalized route templates and status
+codes, so resource identifiers and unknown paths never become metric labels.
+Counters are process-local, monotonic, and concurrency-safe. The metrics
+request itself is counted once after its response is produced; this is not a
+recursive scrape. The exposition is deterministic and contains no secrets.
 
 ### `POST /api/v1/keys` (admin)
 Creates an API key. Requires `manage_keys`.

@@ -469,7 +469,12 @@ impl Api {
         let analysis = response.status == 200
             && request.method == "POST"
             && request.path.starts_with("/api/v1/contracts/");
-        self.metrics.record_outcome(response.status, analysis);
+        self.metrics.record_route_outcome(
+            normalize_route(&request.path),
+            response.status,
+            analysis,
+            response.status == 401,
+        );
         response
             .headers
             .push(("X-Request-Id".to_string(), request_id));
@@ -729,7 +734,7 @@ impl Api {
                 }
             }
             ("GET", "/api/v1/metrics") => {
-                let snapshot = self.metrics.snapshot();
+                let snapshot = self.metrics.snapshot_detail();
                 if wants_json(request) {
                     Ok(response(200, "metrics", &snapshot))
                 } else {
@@ -1048,6 +1053,33 @@ fn wants_json(request: &Request) -> bool {
             .split('&')
             .any(|pair| pair.eq_ignore_ascii_case("format=json"))
     })
+}
+
+/// Map request paths to bounded route labels before they reach metrics.
+/// Dynamic resource identifiers and unknown paths are never exposed as labels.
+fn normalize_route(path: &str) -> &'static str {
+    match path {
+        "/api/v1/health" => "/api/v1/health",
+        "/api/v1/readiness" => "/api/v1/readiness",
+        "/api/v1/version" => "/api/v1/version",
+        METRICS_PATH => METRICS_PATH,
+        ERRORS_PATH => ERRORS_PATH,
+        "/api/v1/contracts/inspect" => "/api/v1/contracts/inspect",
+        "/api/v1/contracts/spec" => "/api/v1/contracts/spec",
+        "/api/v1/contracts/diff" => "/api/v1/contracts/diff",
+        "/api/v1/contracts/compatibility" => "/api/v1/contracts/compatibility",
+        "/api/v1/contracts/fingerprint" => "/api/v1/contracts/fingerprint",
+        "/api/v1/contracts/security" => "/api/v1/contracts/security",
+        "/api/v1/contracts/events" => "/api/v1/contracts/events",
+        "/api/v1/jobs" => "/api/v1/jobs",
+        "/api/v1/jobs/cancel" => "/api/v1/jobs/cancel",
+        "/api/v1/audit/events" => "/api/v1/audit/events",
+        "/api/v1/keys" => "/api/v1/keys",
+        "/api/v1/webhooks" => "/api/v1/webhooks",
+        path if path.starts_with("/api/v1/keys/") => "/api/v1/keys/:id",
+        path if path.starts_with("/api/v1/webhooks/") => "/api/v1/webhooks/:id",
+        _ => "/api/v1/unknown",
+    }
 }
 
 /// Whether the request's `Accept` header permits a response.
@@ -1535,11 +1567,79 @@ mod tests {
             &key,
         );
         assert_eq!(api.handle(&request, "ip", 0).status, 200);
+        assert_eq!(
+            api.handle(
+                &post("/api/v1/contracts/inspect", serde_json::json!({})),
+                "ip",
+                0
+            )
+            .status,
+            401
+        );
         assert_eq!(api.handle(&get("/api/v1/nope"), "ip", 0).status, 404);
         let value = metrics_snapshot(&api);
         assert_eq!(value["data"]["analyses_total"], 1);
-        assert_eq!(value["data"]["errors_total"], 1);
+        assert_eq!(value["data"]["errors_total"], 2);
         assert_eq!(value["data"]["rate_limited_total"], 0);
+        assert_eq!(value["data"]["auth_failures_total"], 1);
+        assert_eq!(
+            value["data"]["requests_by_route_status"]["/api/v1/contracts/inspect 200"],
+            1
+        );
+        assert_eq!(
+            value["data"]["requests_by_route_status"]["/api/v1/contracts/inspect 401"],
+            1
+        );
+        assert_eq!(
+            value["data"]["requests_by_route_status"]["/api/v1/unknown 404"],
+            1
+        );
+    }
+
+    #[test]
+    fn metrics_count_rate_limit_rejections() {
+        let config = PlatformConfig {
+            require_auth: false,
+            rate_limit: observatory_platform::RateLimitConfig {
+                limit: 1,
+                window_secs: 60,
+            },
+            ..PlatformConfig::default()
+        };
+        let api = Api::new(config);
+        assert_eq!(api.handle(&get("/api/v1/health"), "ip", 0).status, 200);
+        assert_eq!(api.handle(&get("/api/v1/health"), "ip", 0).status, 429);
+        let value = metrics_snapshot(&api);
+        assert_eq!(value["data"]["rate_limited_total"], 1);
+        assert_eq!(
+            value["data"]["requests_by_route_status"]["/api/v1/health 429"],
+            1
+        );
+    }
+
+    #[test]
+    fn metrics_normalize_dynamic_and_unknown_paths() {
+        let api = Api::new(PlatformConfig::default());
+        assert_eq!(
+            api.handle(&get("/api/v1/webhooks/secret-id"), "ip", 0)
+                .status,
+            401
+        );
+        assert_eq!(
+            api.handle(&get("/api/v1/anything/secret-id"), "ip", 0)
+                .status,
+            404
+        );
+        let value = metrics_snapshot(&api);
+        let grouped = &value["data"]["requests_by_route_status"];
+        assert!(grouped.get("/api/v1/webhooks/:id 401").is_some());
+        assert!(grouped.get("/api/v1/unknown 404").is_some());
+        assert!(serde_json::to_string(grouped)
+            .unwrap()
+            .contains("/api/v1/unknown"));
+        assert!(!serde_json::to_string(grouped)
+            .unwrap()
+            .contains("secret-id"));
     }
 
     #[test]

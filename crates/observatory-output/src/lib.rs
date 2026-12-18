@@ -191,6 +191,11 @@ mod tests {
                     "analyses_total": 7,
                     "errors_total": 3,
                     "rate_limited_total": 0,
+                    "auth_failures_total": 1,
+                    "requests_by_route_status": {
+                        "/api/v1/health 200": 40,
+                        "/api/v1/metrics 200": 2,
+                    },
                 }),
             ),
             (
