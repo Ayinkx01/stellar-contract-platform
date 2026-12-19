@@ -1099,6 +1099,178 @@ fn policy_file_selects_rules_and_echoes_the_resolved_policy() {
         .stdout(predicate::str::contains("\"code\":\"invalid_input\""));
 }
 
+fn config_fixture() -> tempfile::NamedTempFile {
+    write_temp(
+        b"project:\n  name: demo\n  network: testnet\n\
+          analysis:\n  compatibility:\n    policy: strict\n\
+          rpc:\n  endpoint: https://base.example.org/rpc?api_key=SECRETBASE\n  connect_timeout_secs: 4\n  read_timeout_secs: 9\n  max_response_bytes: 4096\n\
+          api:\n  require_auth: false\n  rate_limit:\n    limit: 7\n    window_secs: 20\n  route_limits:\n    /api/v1/contracts/inspect:\n      limit: 2\n      window_secs: 10\n  cors:\n    allowed_origins:\n      - https://app.example.com\n\
+          ci:\n  fail_on: MISMATCH\n\
+          profile: testnet\n\
+          profiles:\n  testnet:\n    endpoint: https://testnet.example.org/rpc?token=SECRETTOKEN\n    policy: lenient\n  public:\n    endpoint: https://public.example.org\n    policy: strict\n",
+        ".yml",
+    )
+}
+
+#[test]
+fn config_show_renders_text_and_json_for_selected_profile() {
+    let config = config_fixture();
+    let path = config.path().to_str().unwrap();
+    binary()
+        .args(["config", "show", "--config", path, "--profile", "testnet"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!("config: {path}")))
+        .stdout(predicate::str::contains("profile: testnet"))
+        .stdout(predicate::str::contains("project.name: demo"))
+        .stdout(predicate::str::contains("project.network: testnet"))
+        .stdout(predicate::str::contains(
+            "analysis.compatibility.policy: lenient",
+        ))
+        .stdout(predicate::str::contains(
+            "rpc.endpoint: https://testnet.example.org/rpc?token=***",
+        ))
+        .stdout(predicate::str::contains("rpc.connect_timeout_secs: 4"))
+        .stdout(predicate::str::contains("rpc.read_timeout_secs: 9"))
+        .stdout(predicate::str::contains("rpc.max_response_bytes: 4096"))
+        .stdout(predicate::str::contains("api.require_auth: false"))
+        .stdout(predicate::str::contains("api.rate_limit: 7/20s"))
+        .stdout(predicate::str::contains(
+            "api.route_limits[/api/v1/contracts/inspect]: 2/10s",
+        ))
+        .stdout(predicate::str::contains(
+            "api.cors.allowed_origins: https://app.example.com",
+        ))
+        .stdout(predicate::str::contains("ci.fail_on: MISMATCH"))
+        .stdout(predicate::str::contains("SECRET").not());
+
+    let output = binary()
+        .env("OBSERVATORY_API_KEY", "supersecret-env-value")
+        .env("SCO_API_KEY", "supersecret-env-value")
+        .args([
+            "config",
+            "show",
+            "--config",
+            path,
+            "--profile",
+            "testnet",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"kind\": \"config.show\""))
+        .stdout(predicate::str::contains("SECRET").not())
+        .stdout(predicate::str::contains("supersecret-env-value").not())
+        .get_output()
+        .stdout
+        .clone();
+    let document: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let data = &document["data"];
+    assert_eq!(data["config_path"], path);
+    assert_eq!(data["profile"], "testnet");
+    assert_eq!(data["project"]["name"], "demo");
+    assert_eq!(data["project"]["network"], "testnet");
+    assert_eq!(data["analysis"]["compatibility_policy"], "lenient");
+    assert_eq!(
+        data["rpc"]["endpoint"],
+        "https://testnet.example.org/rpc?token=***"
+    );
+    assert_eq!(data["rpc"]["connect_timeout_secs"], 4);
+    assert_eq!(data["rpc"]["read_timeout_secs"], 9);
+    assert_eq!(data["rpc"]["max_response_bytes"], 4096);
+    assert_eq!(data["api"]["require_auth"], false);
+    assert_eq!(data["api"]["rate_limit"]["limit"], 7);
+    assert_eq!(data["api"]["rate_limit"]["window_secs"], 20);
+    assert_eq!(
+        data["api"]["route_limits"]["/api/v1/contracts/inspect"]["limit"],
+        2
+    );
+    assert_eq!(
+        data["api"]["route_limits"]["/api/v1/contracts/inspect"]["window_secs"],
+        10
+    );
+    assert_eq!(
+        data["api"]["cors"]["allowed_origins"],
+        serde_json::json!(["https://app.example.com"])
+    );
+    assert_eq!(data["ci"]["fail_on"], serde_json::json!(["MISMATCH"]));
+}
+
+#[test]
+fn config_show_changes_when_switching_profiles() {
+    let config = config_fixture();
+    let path = config.path().to_str().unwrap();
+    let output = binary()
+        .args([
+            "config",
+            "show",
+            "--config",
+            path,
+            "--profile",
+            "public",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("SECRET").not())
+        .get_output()
+        .stdout
+        .clone();
+    let document: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let data = &document["data"];
+    assert_eq!(data["profile"], "public");
+    assert_eq!(data["analysis"]["compatibility_policy"], "strict");
+    assert_eq!(data["rpc"]["endpoint"], "https://public.example.org");
+    assert_eq!(data["rpc"]["connect_timeout_secs"], 4);
+}
+
+#[test]
+fn config_show_reports_defaults_without_a_config_file() {
+    let directory = tempfile::tempdir().unwrap();
+    binary()
+        .current_dir(directory.path())
+        .args(["config", "show"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("config: <built-in defaults>"))
+        .stdout(predicate::str::contains("profile: <none>"))
+        .stdout(predicate::str::contains("project.network: testnet"))
+        .stdout(predicate::str::contains(
+            "analysis.compatibility.policy: strict",
+        ))
+        .stdout(predicate::str::contains("rpc.connect_timeout_secs: 10"))
+        .stdout(predicate::str::contains("rpc.read_timeout_secs: 30"))
+        .stdout(predicate::str::contains("rpc.max_response_bytes: 8388608"))
+        .stdout(predicate::str::contains("api.require_auth: true"))
+        .stdout(predicate::str::contains("api.rate_limit: 120/60s"));
+
+    let output = binary()
+        .current_dir(directory.path())
+        .args(["config", "show", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let document: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let data = &document["data"];
+    assert!(data["config_path"].is_null());
+    assert!(data["profile"].is_null());
+    assert!(data["rpc"]["endpoint"].is_null());
+    assert_eq!(data["api"]["rate_limit"]["limit"], 120);
+}
+
+#[test]
+fn config_show_reports_missing_explicit_file_consistently() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing.yml");
+    binary()
+        .args(["config", "show", "--config", missing.to_str().unwrap()])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot read"));
+}
+
 #[test]
 fn schema_command_prints_every_report_schema_byte_identically() {
     let schema_dir = format!("{}/../../docs/schemas", env!("CARGO_MANIFEST_DIR"));

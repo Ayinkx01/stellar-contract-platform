@@ -127,6 +127,26 @@ identity, SHA-256 artifact hash, and any `dep:` entries. Fields that cannot be
 determined are `null` and listed in `unavailable`; the command does not invent
 data. See [reproducibility.md](reproducibility.md#minimal-sbom).
 
+### `config show`
+
+Prints the effective merged configuration for the selected profile: values from
+built-in defaults, the discovered or `--config` file, and profile overrides,
+resolved through the same loaders runtime commands use. Supports the global
+`--config`, `--profile`, `--format`, and `--json` options.
+
+Text output is a key/value listing; JSON output uses the standard report
+envelope with `kind: config.show`. The resolved view includes the configuration
+source path (or built-in defaults when no file is used), selected profile,
+project name/network, compatibility policy, RPC endpoint and timeouts, maximum
+response size, API authentication/rate-limit/CORS settings, `ci.fail_on`, and
+audit settings. Credential material in free-form values such as endpoint URLs is
+redacted (for example `?api_key=***`), and no API keys, webhook secrets, or
+environment values are included.
+
+A missing explicit `--config` file fails with the same error as other commands.
+With no configuration file discovered, the command reports the documented
+built-in defaults.
+
 ### `doctor`
 
 Prints capabilities, schema version, networks, and the RPC transport status.
