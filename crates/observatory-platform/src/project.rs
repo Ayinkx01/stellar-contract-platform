@@ -256,6 +256,92 @@ impl ConfigFormat {
     }
 }
 
+/// Project identity in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedProject {
+    /// Project name, when configured.
+    pub name: Option<String>,
+    /// Effective default network label.
+    pub network: String,
+}
+
+/// Analysis settings in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedAnalysis {
+    /// Effective compatibility policy name.
+    pub compatibility_policy: String,
+}
+
+/// RPC settings in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedRpc {
+    /// Effective endpoint with any credential material redacted.
+    pub endpoint: Option<String>,
+    /// Effective connect timeout in seconds.
+    pub connect_timeout_secs: u64,
+    /// Effective read timeout in seconds.
+    pub read_timeout_secs: u64,
+    /// Effective maximum response body size in bytes.
+    pub max_response_bytes: usize,
+}
+
+/// Effective CORS policy in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedCors {
+    /// Exact origins that may make cross-origin requests.
+    pub allowed_origins: Vec<String>,
+    /// Effective methods advertised during preflight.
+    pub allowed_methods: Vec<String>,
+    /// Effective headers advertised during preflight.
+    pub allowed_headers: Vec<String>,
+}
+
+/// API settings in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedApi {
+    /// Whether analysis endpoints require authentication.
+    pub require_auth: bool,
+    /// Effective default rate limit.
+    pub rate_limit: RateLimitConfig,
+    /// Effective per-route rate limits.
+    pub route_limits: BTreeMap<String, RateLimitConfig>,
+    /// Effective CORS policy.
+    pub cors: ResolvedCors,
+}
+
+/// CI settings in the resolved configuration view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedCi {
+    /// Effective verification statuses that fail a build.
+    pub fail_on: Vec<String>,
+}
+
+/// A resolved, secret-free view of the effective project configuration.
+///
+/// Values are derived from the same resolution methods commands use, so
+/// defaults, profile overrides, and validation cannot drift from runtime
+/// behavior. Credential material in free-form values such as endpoints is
+/// redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedConfig {
+    /// Configuration file path used, if any.
+    pub config_path: Option<PathBuf>,
+    /// Effective selected profile name, if any.
+    pub profile: Option<String>,
+    /// Project identity.
+    pub project: ResolvedProject,
+    /// Analysis defaults.
+    pub analysis: ResolvedAnalysis,
+    /// RPC defaults.
+    pub rpc: ResolvedRpc,
+    /// API/platform defaults.
+    pub api: ResolvedApi,
+    /// CI defaults.
+    pub ci: ResolvedCi,
+    /// Audit rule selection and severity overrides.
+    pub audit: AuditConfig,
+}
+
 impl ProjectConfig {
     /// Parse configuration text in the given format.
     pub fn parse(input: &str, format: ConfigFormat) -> Result<Self> {
@@ -347,17 +433,22 @@ impl ProjectConfig {
             })
     }
 
+    /// Resolve the compatibility policy name, applying a selected profile override.
+    pub fn policy_name_for(&self, profile: Option<&str>) -> Result<&str> {
+        if let Some(profile) = self.selected_profile(profile)? {
+            if let Some(policy) = &profile.policy {
+                return Ok(policy);
+            }
+        }
+        Ok(&self.analysis.compatibility.policy)
+    }
+
     /// Resolve the compatibility policy, applying a selected profile override.
     pub fn compatibility_policy_for(
         &self,
         profile: Option<&str>,
     ) -> Result<crate::CompatibilityPolicy> {
-        if let Some(profile) = self.selected_profile(profile)? {
-            if let Some(policy) = &profile.policy {
-                return parse_compatibility_policy(policy);
-            }
-        }
-        parse_compatibility_policy(&self.analysis.compatibility.policy)
+        parse_compatibility_policy(self.policy_name_for(profile)?)
     }
 
     /// Resolve the compatibility policy, validating the name.
@@ -450,6 +541,62 @@ impl ProjectConfig {
     /// Resolve the default network label, if configured.
     pub fn network(&self) -> Option<&str> {
         self.project.network.as_deref()
+    }
+
+    /// The effective default network label, falling back to `testnet`.
+    pub fn effective_network(&self) -> &str {
+        self.network().unwrap_or("testnet")
+    }
+
+    /// Resolve the effective configuration view for a profile selection.
+    ///
+    /// `config_path` records the source file used, if any. Values come from the
+    /// same resolution methods runtime commands call.
+    pub fn resolved(
+        &self,
+        profile: Option<&str>,
+        config_path: Option<&Path>,
+    ) -> Result<ResolvedConfig> {
+        let policy = self.policy_name_for(profile)?.to_string();
+        let endpoint = self
+            .rpc_endpoint_for(profile)?
+            .map(observatory_core::error::redact_secrets);
+        let timeouts = self.rpc_timeouts()?;
+        let cors = self.cors();
+        let allowed_methods = cors.methods();
+        let allowed_headers = cors.headers();
+        let failure_statuses = self.ci.failure_statuses()?;
+        Ok(ResolvedConfig {
+            config_path: config_path.map(Path::to_path_buf),
+            profile: profile.or(self.profile.as_deref()).map(str::to_string),
+            project: ResolvedProject {
+                name: self.project.name.clone(),
+                network: self.effective_network().to_string(),
+            },
+            analysis: ResolvedAnalysis {
+                compatibility_policy: policy,
+            },
+            rpc: ResolvedRpc {
+                endpoint,
+                connect_timeout_secs: timeouts.connect.as_secs(),
+                read_timeout_secs: timeouts.read.as_secs(),
+                max_response_bytes: self.rpc_max_response_bytes()?,
+            },
+            api: ResolvedApi {
+                require_auth: self.api.require_auth,
+                rate_limit: self.rate_limit(),
+                route_limits: self.route_limits(),
+                cors: ResolvedCors {
+                    allowed_origins: cors.allowed_origins,
+                    allowed_methods,
+                    allowed_headers,
+                },
+            },
+            ci: ResolvedCi {
+                fail_on: failure_statuses.into_iter().collect(),
+            },
+            audit: self.audit.clone(),
+        })
     }
 }
 
@@ -592,6 +739,81 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, ObservatoryError::InvalidInput(_)));
         assert!(error.to_string().contains("response size"), "{error}");
+    }
+
+    #[test]
+    fn resolved_view_uses_defaults_and_redacts_endpoint_secrets() {
+        let defaults = ProjectConfig::parse("{}", ConfigFormat::Yaml).unwrap();
+        let resolved = defaults.resolved(None, None).unwrap();
+        assert_eq!(resolved.config_path, None);
+        assert_eq!(resolved.profile, None);
+        assert_eq!(resolved.project.network, "testnet");
+        assert_eq!(resolved.analysis.compatibility_policy, "strict");
+        assert_eq!(resolved.rpc.endpoint, None);
+        assert_eq!(
+            resolved.rpc.connect_timeout_secs,
+            observatory_rpc::DEFAULT_CONNECT_TIMEOUT.as_secs()
+        );
+        assert_eq!(
+            resolved.rpc.read_timeout_secs,
+            observatory_rpc::DEFAULT_READ_TIMEOUT.as_secs()
+        );
+        assert_eq!(
+            resolved.rpc.max_response_bytes,
+            observatory_rpc::DEFAULT_MAX_RESPONSE_BYTES
+        );
+        assert!(resolved.api.require_auth);
+        assert_eq!(resolved.api.rate_limit, RateLimitConfig::default());
+        assert!(resolved.api.route_limits.is_empty());
+        assert!(!resolved.api.cors.allowed_methods.is_empty());
+        assert_eq!(
+            resolved.ci.fail_on,
+            ["ERROR", "INSUFFICIENT_DATA", "MISMATCH"]
+        );
+
+        let config = ProjectConfig::parse(
+            "rpc:\n  endpoint: https://rpc.example.org/rpc?api_key=SECRET\n",
+            ConfigFormat::Yaml,
+        )
+        .unwrap();
+        let resolved = config
+            .resolved(None, Some(Path::new("observatory.yml")))
+            .unwrap();
+        assert_eq!(
+            resolved.rpc.endpoint.as_deref(),
+            Some("https://rpc.example.org/rpc?api_key=***")
+        );
+        assert!(!format!("{resolved:?}").contains("SECRET"));
+        assert_eq!(
+            resolved.config_path.as_deref(),
+            Some(Path::new("observatory.yml"))
+        );
+    }
+
+    #[test]
+    fn resolved_view_applies_profile_overrides() {
+        let config = ProjectConfig::parse(
+            "profile: public\n\
+             analysis:\n  compatibility:\n    policy: strict\n\
+             rpc:\n  endpoint: https://base.example.org\n\
+             profiles:\n  testnet:\n    endpoint: https://testnet.example.org\n    policy: lenient\n\
+               public:\n    policy: lenient\n",
+            ConfigFormat::Yaml,
+        )
+        .unwrap();
+        let selected = config.resolved(Some("testnet"), None).unwrap();
+        assert_eq!(selected.profile.as_deref(), Some("testnet"));
+        assert_eq!(selected.analysis.compatibility_policy, "lenient");
+        assert_eq!(
+            selected.rpc.endpoint.as_deref(),
+            Some("https://testnet.example.org")
+        );
+        let default = config.resolved(None, None).unwrap();
+        assert_eq!(default.profile.as_deref(), Some("public"));
+        assert_eq!(
+            default.rpc.endpoint.as_deref(),
+            Some("https://base.example.org")
+        );
     }
 
     #[test]
