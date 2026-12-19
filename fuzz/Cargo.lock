@@ -547,6 +547,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "observatory-compat"
+version = "0.1.0"
+dependencies = [
+ "observatory-core",
+ "observatory-diff",
+ "observatory-interface",
+ "observatory-spec",
+ "serde",
+]
+
+[[package]]
 name = "observatory-core"
 version = "0.1.0"
 dependencies = [
@@ -557,12 +568,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "observatory-diff"
+version = "0.1.0"
+dependencies = [
+ "observatory-core",
+ "observatory-interface",
+ "observatory-spec",
+ "serde",
+]
+
+[[package]]
 name = "observatory-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "observatory-compat",
+ "observatory-diff",
+ "observatory-interface",
  "observatory-spec",
  "observatory-wasm",
+]
+
+[[package]]
+name = "observatory-interface"
+version = "0.1.0"
+dependencies = [
+ "observatory-core",
+ "observatory-spec",
+ "observatory-wasm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -579,8 +614,10 @@ dependencies = [
 name = "observatory-wasm"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "observatory-core",
  "serde",
+ "sha2",
  "wasmparser",
 ]
 

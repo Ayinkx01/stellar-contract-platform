@@ -9,6 +9,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+observatory-compat = { path = "../crates/observatory-compat" }
+observatory-diff = { path = "../crates/observatory-diff" }
+observatory-interface = { path = "../crates/observatory-interface" }
 observatory-spec = { path = "../crates/observatory-spec" }
 observatory-wasm = { path = "../crates/observatory-wasm" }
 
@@ -22,6 +25,13 @@ bench = false
 [[bin]]
 name = "wasm_inspect"
 path = "fuzz_targets/wasm_inspect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interface_diff"
+path = "fuzz_targets/interface_diff.rs"
 test = false
 doc = false
 bench = false

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Fuzzing: an `interface_diff` `cargo-fuzz` target that derives bounded pairs of
+  contract interfaces from arbitrary bytes and exercises `observatory_diff::diff`
+  plus `observatory_compat::assess` under strict and lenient policies, with a
+  seed corpus and scheduled workflow coverage. See `docs/testing.md`.
 - CI: the test job matrix runs the locked workspace test suite on Linux, macOS,
   and Windows with per-runner Rust caching, and `docs/testing.md` documents the
   supported platforms, Unix/Windows test gating rules, and branch-protection
