@@ -2,7 +2,9 @@
 
 These [JSON Schema](https://json-schema.org/draft/2020-12/) documents describe
 the machine-readable reports emitted by the CLI and REST API. There is one
-document per report kind, named `<kind>.schema.json`.
+document per report kind, named `<kind>.schema.json`. Versioning, additive
+changes, deprecation, and supported versions are defined in
+[schema-versioning.md](../schema-versioning.md).
 
 Every report is wrapped in the envelope described by
 [`Report`](../../crates/observatory-output/src/lib.rs): `schema_version`,

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Docs: report schema versioning and deprecation policy covering additive versus
+  breaking changes, `schema_version` bumps, deprecation timelines, supported
+  versions, and schema test requirements. See `docs/schema-versioning.md`.
 - CI: the observatory composite action appends a bounded Markdown job summary
   (command result, exit code, and top findings) to `GITHUB_STEP_SUMMARY` when
   running in GitHub Actions. Output outside Actions is unchanged. See

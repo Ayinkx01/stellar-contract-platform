@@ -100,6 +100,8 @@ Every command supports `--json`. Reports are wrapped in a versioned envelope:
 ```
 
 Automation should pin `schema_version` and treat unknown `kind` values as errors.
+See [schema-versioning.md](schema-versioning.md) for additive versus breaking
+schema changes and the deprecation policy.
 
 ## GitHub Action
 
