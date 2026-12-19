@@ -39,6 +39,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Emit JSON as a single compact line (requires JSON output).
+    #[arg(long, global = true)]
+    compact: bool,
+
     /// Output format.
     #[arg(long, value_enum, default_value_t = FormatArg::Text, global = true)]
     format: FormatArg,
@@ -529,6 +533,11 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
+    if cli.compact && format != OutputFormat::Json {
+        return Err(ObservatoryError::invalid(
+            "--compact requires JSON output (`--json` or `--format json`)",
+        ));
+    }
     if format == OutputFormat::Sarif
         && !matches!(&cli.command, Command::Inspect { security: true, .. })
     {
@@ -601,7 +610,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             if let Some(section) = section {
                 payload["section"] = section;
             }
-            emit(format, "inspect", &payload, || print_inspect(&payload))?;
+            emit(format, cli.compact, "inspect", &payload, || print_inspect(&payload))?;
             Ok(ObservatoryExit::Success)
         }
         Command::Spec {
@@ -618,7 +627,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 })?;
                 let payload = serde_json::json!({ "function": &found, "summary": &summary });
                 let display = format!("function {}({})", found.name, render_params(&found.inputs));
-                emit(format, "spec.function", &payload, || {
+                emit(format, cli.compact, "spec.function", &payload, || {
                     println!("{display}");
                 })?;
                 return Ok(ObservatoryExit::Success);
@@ -637,11 +646,11 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 if empty {
                     return Err(ObservatoryError::invalid(format!("no type named `{name}`")));
                 }
-                emit(format, "spec.type", &payload, || print_type(&spec, name))?;
+                emit(format, cli.compact, "spec.type", &payload, || print_type(&spec, name))?;
                 return Ok(ObservatoryExit::Success);
             }
             let payload = serde_json::json!({ "spec": &spec, "summary": &summary });
-            emit(format, "spec", &payload, || print_spec(&spec, &summary))?;
+            emit(format, cli.compact, "spec", &payload, || print_spec(&spec, &summary))?;
             Ok(ObservatoryExit::Success)
         }
         Command::Events {
@@ -683,7 +692,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 "returned": filtered.len(),
                 "events": filtered,
             });
-            emit(format, "events", &payload, || print_events(&payload))?;
+            emit(format, cli.compact, "events", &payload, || print_events(&payload))?;
             Ok(ObservatoryExit::Success)
         }
         Command::Diff { old, new, markdown } => {
@@ -693,7 +702,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             if *markdown && format == OutputFormat::Human {
                 print!("{}", observatory_diff::render_markdown(&result));
             } else {
-                emit(format, "diff", &result, || print_diff(&result))?;
+                emit(format, cli.compact, "diff", &result, || print_diff(&result))?;
             }
             Ok(ObservatoryExit::Success)
         }
@@ -720,7 +729,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             let old_interface = load_interface(old)?;
             let new_interface = load_interface(new)?;
             let assessment = assess(&old_interface, &new_interface, policy);
-            emit(format, "compat", &assessment, || print_compat(&assessment))?;
+            emit(format, cli.compact, "compat", &assessment, || print_compat(&assessment))?;
             Ok(match assessment.status {
                 CompatibilityStatus::Incompatible => ObservatoryExit::Incompatible,
                 _ => ObservatoryExit::Success,
@@ -742,7 +751,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 "artifact_sha256": artifact,
                 "interface_sha256": interface,
             });
-            emit(format, "fingerprint", &payload, || {
+            emit(format, cli.compact, "fingerprint", &payload, || {
                 print_fingerprint(&payload)
             })?;
             Ok(ObservatoryExit::Success)
@@ -763,7 +772,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 let _ = Endpoint::parse(url)?;
             }
             let info = observatory_deployment::inspect(&client, contract)?;
-            emit(format, "deployment", &info, || print_deployment(&info))?;
+            emit(format, cli.compact, "deployment", &info, || print_deployment(&info))?;
             Ok(ObservatoryExit::Success)
         }
         Command::Deployment(DeploymentCommand::Compare {
@@ -789,7 +798,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 right_fixture.as_deref(),
             )?;
             let comparison = observatory_deployment::compare_networks(left, right);
-            emit(format, "deployment.compare", &comparison, || {
+            emit(format, cli.compact, "deployment.compare", &comparison, || {
                 print_network_comparison(&comparison)
             })?;
             Ok(ObservatoryExit::Success)
@@ -806,7 +815,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             let network = resolve_network(&project, network);
             let result =
                 observatory_verify::verify_local_vs_deployed(&bytes, &client, contract, &network)?;
-            emit(format, "verify", &result, || print_verification(&result))?;
+            emit(format, cli.compact, "verify", &result, || print_verification(&result))?;
             Ok(verification_exit(result.status, &failures))
         }
         Command::Verify(VerifyCommand::Interface {
@@ -820,7 +829,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             let client = fixture_client(rpc_fixture)?;
             let network = resolve_network(&project, network);
             let result = observatory_verify::verify_interface(&bytes, &client, contract, &network)?;
-            emit(format, "verify.interface", &result, || {
+            emit(format, cli.compact, "verify.interface", &result, || {
                 print_interface_verification(&result);
             })?;
             let status = match result.interface_match {
@@ -833,7 +842,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
         Command::Verify(VerifyCommand::Metadata { file }) => {
             let value = read_json(file)?;
             let metadata = observatory_verify::BuildMetadata::from_json(&value)?;
-            emit(format, "verify.metadata", &metadata, || {
+            emit(format, cli.compact, "verify.metadata", &metadata, || {
                 for (key, value) in &metadata.entries {
                     println!("{key} = {value}");
                 }
@@ -844,7 +853,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             let left = observatory_verify::BuildMetadata::from_json(&read_json(left)?)?;
             let right = observatory_verify::BuildMetadata::from_json(&read_json(right)?)?;
             let comparison = observatory_verify::compare_build_metadata(&left, &right);
-            emit(format, "verify.compare", &comparison, || {
+            emit(format, cli.compact, "verify.compare", &comparison, || {
                 println!("equal: {}", comparison.equal);
                 for difference in &comparison.differences {
                     println!(
@@ -882,7 +891,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 )?);
             }
             let batch = observatory_verify::BatchVerification::from_results(results);
-            emit(format, "verify.batch", &batch, || print_batch(&batch))?;
+            emit(format, cli.compact, "verify.batch", &batch, || print_batch(&batch))?;
             Ok(verification_exit(batch.status(), &failures))
         }
         Command::Repro {
@@ -898,19 +907,19 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 .transpose()?;
             if *sbom {
                 let document = observatory_verify::sbom(&bytes)?;
-                emit(format, "repro.sbom", &document, || {
+                emit(format, cli.compact, "repro.sbom", &document, || {
                     print_sbom(&document);
                 })?;
             } else if *dependencies {
                 let report =
                     observatory_verify::dependency_report(&bytes, reference_bytes.as_deref())?;
-                emit(format, "repro.dependencies", &report, || {
+                emit(format, cli.compact, "repro.dependencies", &report, || {
                     print_dependencies(&report);
                 })?;
             } else {
                 let report =
                     observatory_verify::reproducibility_report(&bytes, reference_bytes.as_deref())?;
-                emit(format, "repro", &report, || {
+                emit(format, cli.compact, "repro", &report, || {
                     print_reproducibility(&report);
                 })?;
             }
@@ -918,8 +927,12 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
         }
         Command::Api(ApiCommand::Openapi) => {
             let document = observatory_api::openapi::document();
-            let json = serde_json::to_string_pretty(&document)
-                .map_err(|error| ObservatoryError::internal(error.to_string()))?;
+            let json = if cli.compact {
+                serde_json::to_string(&document)
+            } else {
+                serde_json::to_string_pretty(&document)
+            }
+            .map_err(|error| ObservatoryError::internal(error.to_string()))?;
             println!("{json}");
             Ok(ObservatoryExit::Success)
         }
@@ -1014,7 +1027,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
                 "rpc_transport": "fixture/mock only (no live HTTP transport yet)",
                 "networks": networks,
             });
-            emit(format, "doctor", &payload, || {
+            emit(format, cli.compact, "doctor", &payload, || {
                 println!("{} {}", payload["tool"], payload["version"]);
                 println!("rpc transport: {}", payload["rpc_transport"]);
             })?;
@@ -1188,13 +1201,19 @@ fn load_suppressions(path: &Path) -> Result<observatory_audit::SuppressionFile> 
 
 fn emit<T: Serialize>(
     format: OutputFormat,
+    compact: bool,
     kind: &str,
     data: &T,
     human: impl FnOnce(),
 ) -> Result<()> {
     match format {
         OutputFormat::Json => {
-            println!("{}", report(kind, data).to_json_pretty()?);
+            let report = report(kind, data);
+            if compact {
+                println!("{}", report.to_json()?);
+            } else {
+                println!("{}", report.to_json_pretty()?);
+            }
         }
         OutputFormat::Human => human(),
         OutputFormat::Sarif => {
