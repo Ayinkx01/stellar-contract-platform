@@ -22,7 +22,16 @@ produced by `observatory_interface::ContractInterface::canonical_json()`. Its
 tests in `crates/observatory-interface` assert the two stay in sync and reject a
 mismatched version.
 
+## CLI access
+
+Every report schema is bundled into `stellar-contract-platform` at compile
+time. Run `stellar-contract-platform schema <kind>` to print it to stdout
+byte-for-byte, or `stellar-contract-platform schema --list` to list the
+available kinds. `interface.schema.json` is not a report envelope and is not
+part of the `schema` command.
+
 ## Validation
 
 The tests in `crates/observatory-output/src/lib.rs` validate a representative
-instance of each kind and assert that invalid instances are rejected.
+instance of each kind and assert that invalid instances are rejected. The CLI
+tests compare each bundled schema with its checked-in file.

@@ -163,6 +163,14 @@ enum Command {
     Api(ApiCommand),
     /// Report environment and capabilities.
     Doctor,
+    /// Print a bundled JSON Schema for a report kind.
+    Schema {
+        /// Report kind to print (omit with `--list`).
+        kind: Option<String>,
+        /// List the available report kinds.
+        #[arg(long, conflicts_with = "kind")]
+        list: bool,
+    },
     /// Generate a shell completion script.
     Completions {
         /// Shell to generate completions for.
@@ -360,7 +368,136 @@ fn command_name(command: &Command) -> &'static str {
         Command::Repro { .. } => "repro",
         Command::Api(_) => "api",
         Command::Doctor => "doctor",
+        Command::Schema { .. } => "schema",
         Command::Completions { .. } => "completions",
+    }
+}
+
+const SCHEMAS: &[(&str, &str)] = &[
+    (
+        "compat",
+        include_str!("../../../docs/schemas/compat.schema.json"),
+    ),
+    (
+        "deployment",
+        include_str!("../../../docs/schemas/deployment.schema.json"),
+    ),
+    (
+        "diff",
+        include_str!("../../../docs/schemas/diff.schema.json"),
+    ),
+    (
+        "doctor",
+        include_str!("../../../docs/schemas/doctor.schema.json"),
+    ),
+    (
+        "error",
+        include_str!("../../../docs/schemas/error.schema.json"),
+    ),
+    (
+        "events",
+        include_str!("../../../docs/schemas/events.schema.json"),
+    ),
+    (
+        "fingerprint",
+        include_str!("../../../docs/schemas/fingerprint.schema.json"),
+    ),
+    (
+        "health",
+        include_str!("../../../docs/schemas/health.schema.json"),
+    ),
+    (
+        "inspect",
+        include_str!("../../../docs/schemas/inspect.schema.json"),
+    ),
+    (
+        "metrics",
+        include_str!("../../../docs/schemas/metrics.schema.json"),
+    ),
+    (
+        "readiness",
+        include_str!("../../../docs/schemas/readiness.schema.json"),
+    ),
+    (
+        "repro",
+        include_str!("../../../docs/schemas/repro.schema.json"),
+    ),
+    (
+        "repro.dependencies",
+        include_str!("../../../docs/schemas/repro.dependencies.schema.json"),
+    ),
+    (
+        "repro.sbom",
+        include_str!("../../../docs/schemas/repro.sbom.schema.json"),
+    ),
+    (
+        "security",
+        include_str!("../../../docs/schemas/security.schema.json"),
+    ),
+    (
+        "spec",
+        include_str!("../../../docs/schemas/spec.schema.json"),
+    ),
+    (
+        "spec.function",
+        include_str!("../../../docs/schemas/spec.function.schema.json"),
+    ),
+    (
+        "spec.type",
+        include_str!("../../../docs/schemas/spec.type.schema.json"),
+    ),
+    (
+        "verify",
+        include_str!("../../../docs/schemas/verify.schema.json"),
+    ),
+    (
+        "verify.compare",
+        include_str!("../../../docs/schemas/verify.compare.schema.json"),
+    ),
+    (
+        "verify.interface",
+        include_str!("../../../docs/schemas/verify.interface.schema.json"),
+    ),
+    (
+        "verify.metadata",
+        include_str!("../../../docs/schemas/verify.metadata.schema.json"),
+    ),
+    (
+        "version",
+        include_str!("../../../docs/schemas/version.schema.json"),
+    ),
+];
+
+fn schema_kinds() -> String {
+    SCHEMAS
+        .iter()
+        .map(|(kind, _)| *kind)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn run_schema(kind: Option<&str>, list: bool) -> Result<ObservatoryExit> {
+    if list {
+        for (kind, _) in SCHEMAS {
+            println!("{kind}");
+        }
+        return Ok(ObservatoryExit::Success);
+    }
+    let Some(kind) = kind else {
+        return Err(ObservatoryError::invalid(format!(
+            "schema requires a report kind; valid kinds: {}",
+            schema_kinds()
+        )));
+    };
+    match SCHEMAS.iter().find(|(name, _)| *name == kind) {
+        Some((_, schema)) => {
+            print!("{schema}");
+            Ok(ObservatoryExit::Success)
+        }
+        None => Err(ObservatoryError::invalid(format!(
+            "unknown schema kind `{kind}`; valid kinds: {}",
+            schema_kinds()
+        ))),
     }
 }
 
@@ -405,6 +542,9 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             observatory_core::TOOL_NAME,
             command_name(&cli.command)
         );
+    }
+    if let Command::Schema { kind, list } = &cli.command {
+        return run_schema(kind.as_deref(), *list);
     }
     let project = load_config(cli)?;
     project.selected_profile(cli.profile.as_deref())?;
@@ -869,6 +1009,7 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             })?;
             Ok(ObservatoryExit::Success)
         }
+        Command::Schema { kind, list } => run_schema(kind.as_deref(), *list),
         Command::Completions { shell } => {
             let mut command = Cli::command();
             let name = command.get_name().to_string();

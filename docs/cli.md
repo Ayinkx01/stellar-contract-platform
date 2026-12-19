@@ -130,6 +130,19 @@ data. See [reproducibility.md](reproducibility.md#minimal-sbom).
 
 Prints capabilities, schema version, networks, and the RPC transport status.
 
+### `schema <KIND>` and `schema --list`
+
+Prints the bundled JSON Schema for a report kind to stdout. Every report schema
+under `docs/schemas` is embedded in the binary at compile time, so the command
+needs neither network access nor a project configuration file. The output is
+byte-identical to the repository file and can be piped directly to a JSON
+Schema validator.
+
+`--list` prints the available kinds, one per line, in sorted order. `interface`
+is the canonical contract interface document rather than a report envelope, so
+it is not listed. Missing or unknown kinds are usage errors (exit `2`) that list
+the valid kinds. See [schemas/README.md](schemas/README.md).
+
 ### `completions <SHELL>`
 
 Prints a completion script for `bash`, `zsh`, `fish`, or `powershell` to stdout.
