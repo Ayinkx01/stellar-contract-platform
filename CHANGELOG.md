@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Fuzzing: an `interface_diff` `cargo-fuzz` target that derives bounded pairs of
+  contract interfaces from arbitrary bytes and exercises `observatory_diff::diff`
+  plus `observatory_compat::assess` under strict and lenient policies, with a
+  seed corpus and scheduled workflow coverage. See `docs/testing.md`.
+- CI: the test job matrix runs the locked workspace test suite on Linux, macOS,
+  and Windows with per-runner Rust caching, and `docs/testing.md` documents the
+  supported platforms, Unix/Windows test gating rules, and branch-protection
+  checks. See `docs/ci.md`.
+- Docs: report schema versioning and deprecation policy covering additive versus
+  breaking changes, `schema_version` bumps, deprecation timelines, supported
+  versions, and schema test requirements. See `docs/schema-versioning.md`.
+- CI: the observatory composite action appends a bounded Markdown job summary
+  (command result, exit code, and top findings) to `GITHUB_STEP_SUMMARY` when
+  running in GitHub Actions. Output outside Actions is unchanged. See
+  `docs/ci.md`.
 - Events: normalized records retain bounded base64 `ScVal` XDR in
   `raw_topics` and `raw_data`, allowing downstream tools to independently
   decode the exact topic and data values (#88).

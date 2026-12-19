@@ -343,7 +343,9 @@ A new API version may keep the same `schema_version` when the report shapes do
 not change. A `schema_version` change does not by itself require a new API
 version when the route surface is unchanged. Consumers that parse reports should
 pin both values. The schemas are published under `docs/schemas/`; see
-[`schemas/README.md`](schemas/README.md).
+[`schemas/README.md`](schemas/README.md) for the schema files and
+[`schema-versioning.md`](schema-versioning.md) for the report schema
+versioning and deprecation policy.
 
 ## Response envelope
 

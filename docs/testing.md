@@ -10,6 +10,26 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
+## Supported platforms and CI matrix
+
+The CLI and libraries support Linux, macOS, and Windows. The `CI` workflow's
+`Test (<os>)` job runs `cargo test --workspace --all-features --locked` on
+`ubuntu-latest`, `macos-latest`, and `windows-latest` with `Swatinem/rust-cache`
+caching each runner's target directory and `fail-fast: false` so every platform
+reports its own result. Linux is the primary full-feature entry; the
+platform-independent Format, Clippy, Coverage, MSRV, Package dry run, and Docs
+jobs stay on Ubuntu to avoid redundant expensive work. The test job has a
+45-minute timeout.
+
+No tests are currently skipped on any operating system. If a test genuinely
+needs Unix-only or Windows-only behaviour (for example file modes or symlinks),
+gate that individual test narrowly with `#[cfg(unix)]` or `#[cfg(windows)]`
+and document the reason next to it and in this section; do not disable the
+whole suite or a platform's job. Prefer platform-neutral APIs (`std::path`,
+`tempfile`, and `std::process::Command`) and pass paths as arguments rather
+than shell strings. On Windows, set environment variables such as
+`UPDATE_GOLDEN` with PowerShell syntax as shown below.
+
 ## Test layout
 
 - Unit tests live next to the code in `#[cfg(test)]` modules.
@@ -106,25 +126,32 @@ cargo bench -p observatory-wasm -- --test
 ## Fuzzing
 
 `fuzz/` is a separate `cargo-fuzz` crate and is deliberately **not** a workspace
-member, so the stable workspace gate never needs nightly. Two targets run against
-untrusted bytes:
+member, so the stable workspace gate never needs nightly. Three targets run
+against untrusted bytes:
 
 - `spec_parse` feeds arbitrary bytes to `observatory_spec::parse`.
 - `wasm_inspect` feeds arbitrary bytes to `observatory_wasm::inspect`. It never
   executes the module and performs no filesystem access.
+- `interface_diff` derives a pair of bounded `ContractInterface` documents from
+  at most 4096 input bytes (split in half) with capped entity counts, member
+  counts, and type nesting depth, then runs `observatory_diff::diff` and
+  `observatory_compat::assess` under the strict and lenient policies. It only
+  asserts deterministic, panic-free completion.
 
-Small valid seed corpora live in `fuzz/corpus/spec_parse/` and
-`fuzz/corpus/wasm_inspect/`.
+Small seed corpora live in `fuzz/corpus/spec_parse/`,
+`fuzz/corpus/wasm_inspect/`, and `fuzz/corpus/interface_diff/` (empty, deeply
+nested types, malformed bytes, and a representative pair).
 
 ```bash
 cargo install cargo-fuzz
 rustup toolchain install nightly
 cargo fuzz run spec_parse
 cargo fuzz run wasm_inspect
+cargo fuzz run interface_diff
 ```
 
 The scheduled `Fuzz smoke` workflow (daily at 03:41 UTC, plus manual dispatch)
-builds and runs both targets on a pinned nightly (`nightly-2026-11-20`) and
+builds and runs all three targets on a pinned nightly (`nightly-2026-11-20`) and
 `cargo-fuzz@0.13.2` for 60 seconds each. It writes a per-target job summary,
 uploads any crashes under `fuzz/artifacts/<target>`, and fails the job whenever
 a crash artifact is present, including when the smoke run itself already failed.
