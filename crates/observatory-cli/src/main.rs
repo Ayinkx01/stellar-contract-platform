@@ -165,6 +165,9 @@ enum Command {
     /// Run the REST API server or print its OpenAPI document.
     #[command(subcommand)]
     Api(ApiCommand),
+    /// Inspect configuration.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Report environment and capabilities.
     Doctor,
     /// Print a bundled JSON Schema for a report kind.
@@ -294,6 +297,12 @@ struct BatchEntry {
 }
 
 #[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Print the effective merged configuration for the selected profile.
+    Show,
+}
+
+#[derive(Debug, Subcommand)]
 enum ApiCommand {
     /// Serve the REST API.
     Serve {
@@ -371,6 +380,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Verify(_) => "verify",
         Command::Repro { .. } => "repro",
         Command::Api(_) => "api",
+        Command::Config(_) => "config",
         Command::Doctor => "doctor",
         Command::Schema { .. } => "schema",
         Command::Completions { .. } => "completions",
@@ -555,7 +565,10 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
     if let Command::Schema { kind, list } = &cli.command {
         return run_schema(kind.as_deref(), *list);
     }
-    let project = load_config(cli)?;
+    let LoadedConfig {
+        project,
+        path: config_path,
+    } = load_config(cli)?;
     project.selected_profile(cli.profile.as_deref())?;
     match &cli.command {
         Command::Inspect {
@@ -1005,6 +1018,13 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
             observatory_api::http::serve_with_limits(listener, std::sync::Arc::new(api), limits);
             Ok(ObservatoryExit::Success)
         }
+        Command::Config(ConfigCommand::Show) => {
+            let resolved = project.resolved(cli.profile.as_deref(), config_path.as_deref())?;
+            emit(format, "config.show", &resolved, || {
+                print_config(&resolved);
+            })?;
+            Ok(ObservatoryExit::Success)
+        }
         Command::Doctor => {
             let networks = Network::all()
                 .iter()
@@ -1043,14 +1063,29 @@ fn run(cli: &Cli, format: OutputFormat) -> Result<ObservatoryExit> {
     }
 }
 
-fn load_config(cli: &Cli) -> Result<observatory_platform::ProjectConfig> {
+struct LoadedConfig {
+    project: observatory_platform::ProjectConfig,
+    path: Option<PathBuf>,
+}
+
+fn load_config(cli: &Cli) -> Result<LoadedConfig> {
     if let Some(path) = &cli.config {
-        return observatory_platform::ProjectConfig::from_path(path);
+        return Ok(LoadedConfig {
+            project: observatory_platform::ProjectConfig::from_path(path)?,
+            path: Some(path.clone()),
+        });
     }
     let directory = std::env::current_dir().map_err(ObservatoryError::Io)?;
-    Ok(observatory_platform::ProjectConfig::discover(&directory)?
-        .map(|(_path, config)| config)
-        .unwrap_or_default())
+    match observatory_platform::ProjectConfig::discover(&directory)? {
+        Some((path, project)) => Ok(LoadedConfig {
+            project,
+            path: Some(path),
+        }),
+        None => Ok(LoadedConfig {
+            project: observatory_platform::ProjectConfig::default(),
+            path: None,
+        }),
+    }
 }
 
 fn resolve_network(
@@ -1059,8 +1094,7 @@ fn resolve_network(
 ) -> String {
     provided
         .clone()
-        .or_else(|| project.network().map(str::to_string))
-        .unwrap_or_else(|| "testnet".to_string())
+        .unwrap_or_else(|| project.effective_network().to_string())
 }
 
 /// Verification statuses that fail the build, from `ci.fail_on`.
@@ -1281,6 +1315,71 @@ fn print_doc(doc: &str, indent: &str) {
     }
     for line in doc.lines() {
         println!("{indent}{}", line.trim_end());
+    }
+}
+
+fn print_config(config: &observatory_platform::ResolvedConfig) {
+    match &config.config_path {
+        Some(path) => println!("config: {}", path.display()),
+        None => println!("config: <built-in defaults>"),
+    }
+    match &config.profile {
+        Some(profile) => println!("profile: {profile}"),
+        None => println!("profile: <none>"),
+    }
+    println!(
+        "project.name: {}",
+        config.project.name.as_deref().unwrap_or("<none>")
+    );
+    println!("project.network: {}", config.project.network);
+    println!(
+        "analysis.compatibility.policy: {}",
+        config.analysis.compatibility_policy
+    );
+    println!(
+        "rpc.endpoint: {}",
+        config.rpc.endpoint.as_deref().unwrap_or("<none>")
+    );
+    println!(
+        "rpc.connect_timeout_secs: {}",
+        config.rpc.connect_timeout_secs
+    );
+    println!("rpc.read_timeout_secs: {}", config.rpc.read_timeout_secs);
+    println!("rpc.max_response_bytes: {}", config.rpc.max_response_bytes);
+    println!("api.require_auth: {}", config.api.require_auth);
+    println!(
+        "api.rate_limit: {}/{}s",
+        config.api.rate_limit.limit, config.api.rate_limit.window_secs
+    );
+    for (path, limit) in &config.api.route_limits {
+        println!(
+            "api.route_limits[{path}]: {}/{}s",
+            limit.limit, limit.window_secs
+        );
+    }
+    if config.api.cors.allowed_origins.is_empty() {
+        println!("api.cors.allowed_origins: <none>");
+    } else {
+        println!(
+            "api.cors.allowed_origins: {}",
+            config.api.cors.allowed_origins.join(", ")
+        );
+    }
+    println!(
+        "api.cors.allowed_methods: {}",
+        config.api.cors.allowed_methods.join(", ")
+    );
+    println!(
+        "api.cors.allowed_headers: {}",
+        config.api.cors.allowed_headers.join(", ")
+    );
+    println!("ci.fail_on: {}", config.ci.fail_on.join(", "));
+    match &config.audit.enabled {
+        Some(enabled) => println!("audit.enabled: {}", enabled.join(", ")),
+        None => println!("audit.enabled: <default>"),
+    }
+    for (rule, severity) in &config.audit.severity {
+        println!("audit.severity[{rule}]: {severity:?}");
     }
 }
 
