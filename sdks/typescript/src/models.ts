@@ -281,3 +281,155 @@ export interface CompatibilityAssessment {
   reasons: CompatibilityReason[];
   diff: InterfaceDiff;
 }
+
+/** One page of a cursor-paginated list response. */
+export interface Page<T> {
+  items: T[];
+  count: number;
+  has_more: boolean;
+  /** Opaque cursor for the next page, or null when there are no more items. */
+  next_cursor: string | null;
+}
+
+/** Query parameters shared by every paginated list endpoint. */
+export interface PageQuery {
+  /** Page size, 1-1000; the server default is 100. */
+  limit?: number;
+  /** Opaque cursor from a previous page's `next_cursor`. */
+  cursor?: string;
+}
+
+export interface EventRecord {
+  contract_id: string | null;
+  ledger: number | null;
+  tx_hash: string | null;
+  event_type: string;
+  topics: string[];
+  raw_topics: string[];
+  topic_symbols: string[];
+  data: string;
+  raw_data: string;
+}
+
+export interface EventFilterOptions {
+  contract?: string;
+  topic?: string;
+  /** Event type: `system`, `contract`, or `diagnostic`. */
+  type?: string;
+  /** Maximum number of events, 1-1000; defaults to 100. */
+  limit?: number;
+}
+
+export type JobState =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface Job {
+  id: string;
+  kind: string;
+  state: JobState;
+  attempts: number;
+  max_attempts: number;
+  idempotency_key: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  error: string | null;
+  result: string | null;
+}
+
+export interface CreateJobRequest {
+  kind: string;
+  idempotency_key?: string;
+  /** Attempt budget, 1-10. */
+  max_attempts?: number;
+}
+
+export interface JobCancelled {
+  id: string;
+  cancelled: boolean;
+}
+
+export type Role = "viewer" | "developer" | "maintainer" | "admin";
+
+export type Permission =
+  | "read_health"
+  | "read_version"
+  | "run_analysis"
+  | "manage_webhooks"
+  | "manage_keys";
+
+export interface ApiKeyRecord {
+  id: string;
+  role: Role;
+  scopes?: Permission[] | null;
+  label: string;
+  revoked: boolean;
+}
+
+export interface CreateKeyRequest {
+  role: Role;
+  scopes?: Permission[];
+  label: string;
+}
+
+/** Returned once at key creation; `plaintext` is never retrievable again. */
+export interface ApiKeyCreated {
+  id: string;
+  role: Role;
+  scopes: Permission[] | null;
+  label: string;
+  plaintext: string;
+  note: string;
+}
+
+export interface ApiKeyRevoked {
+  id: string;
+  revoked: boolean;
+}
+
+export type WebhookEventName =
+  | "analysis_completed"
+  | "analysis_failed"
+  | "deployment_verified";
+
+export interface WebhookSubscription {
+  id: string;
+  url: string;
+  events: WebhookEventName[];
+  active: boolean;
+}
+
+/** Returned once at webhook creation; `secret` is never listed again. */
+export interface WebhookCreated extends WebhookSubscription {
+  secret: string;
+}
+
+export interface CreateWebhookRequest {
+  url: string;
+  events: WebhookEventName[];
+}
+
+export interface UpdateWebhookRequest {
+  url?: string;
+  events?: WebhookEventName[];
+  active?: boolean;
+}
+
+export interface WebhookDeleted {
+  id: string;
+  deleted: boolean;
+}
+
+export interface AuditEvent {
+  schema_version: string;
+  timestamp: number;
+  actor: string | null;
+  action: string;
+  resource: string;
+  outcome: string;
+  request_id: string | null;
+}

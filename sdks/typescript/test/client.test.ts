@@ -203,6 +203,274 @@ test("rejects a malformed envelope", async (t) => {
   });
 });
 
+test("covers events, jobs, keys, webhooks, and audit endpoints", async (t) => {
+  const job = {
+    id: "job-1",
+    kind: "analysis",
+    state: "queued",
+    attempts: 0,
+    max_attempts: 3,
+    idempotency_key: "k1",
+    created_at: 10,
+    started_at: null,
+    finished_at: null,
+    error: null,
+    result: null,
+  };
+  const hook = {
+    id: "hook-1",
+    url: "https://example.com/hook",
+    events: ["analysis_completed"],
+    active: true,
+  };
+  const key = {
+    id: "key-1",
+    role: "developer",
+    scopes: null,
+    label: "ci",
+    revoked: false,
+  };
+  const mock = await startMock(t, (request, body, response) => {
+    assert.equal(request.headers["x-api-key"], "secret-api-key");
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const path = url.pathname;
+    const method = request.method;
+    const parsed = body ? (JSON.parse(body) as unknown) : undefined;
+    if (path === "/api/v1/contracts/events" && method === "POST") {
+      assert.deepEqual(parsed, {
+        fixture: [{ type: "contract" }],
+        type: "contract",
+        limit: 2,
+      });
+      sendJson(
+        response,
+        200,
+        envelope("events", [
+          {
+            contract_id: null,
+            ledger: 1,
+            tx_hash: null,
+            event_type: "contract",
+            topics: [],
+            raw_topics: [],
+            topic_symbols: [],
+            data: "null",
+            raw_data: "",
+          },
+        ]),
+      );
+    } else if (path === "/api/v1/jobs" && method === "POST") {
+      assert.deepEqual(parsed, {
+        kind: "analysis",
+        idempotency_key: "k1",
+        max_attempts: 4,
+      });
+      sendJson(response, 201, envelope("job", job));
+    } else if (path === "/api/v1/jobs" && method === "GET" && url.searchParams.has("id")) {
+      assert.equal(url.searchParams.get("id"), "job-1");
+      sendJson(response, 200, envelope("job", job));
+    } else if (path === "/api/v1/jobs" && method === "GET") {
+      assert.equal(url.searchParams.get("limit"), "1");
+      assert.equal(url.searchParams.get("cursor"), "Y3Vyc29y");
+      sendJson(
+        response,
+        200,
+        envelope("jobs", {
+          items: [job],
+          count: 1,
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+    } else if (path === "/api/v1/jobs/cancel" && method === "POST") {
+      assert.deepEqual(parsed, { id: "job-1" });
+      sendJson(
+        response,
+        200,
+        envelope("job_cancelled", { id: "job-1", cancelled: true }),
+      );
+    } else if (path === "/api/v1/keys" && method === "POST") {
+      assert.deepEqual(parsed, {
+        role: "developer",
+        scopes: ["run_analysis"],
+        label: "ci",
+      });
+      sendJson(
+        response,
+        201,
+        envelope("api_key", {
+          ...key,
+          scopes: ["run_analysis"],
+          plaintext: "sco_key_secret",
+          note: "shown once",
+        }),
+      );
+    } else if (path === "/api/v1/keys" && method === "GET") {
+      assert.equal(url.searchParams.get("limit"), "5");
+      sendJson(
+        response,
+        200,
+        envelope("api_keys", {
+          items: [key],
+          count: 1,
+          has_more: true,
+          next_cursor: "NQ",
+        }),
+      );
+    } else if (path === "/api/v1/keys/key-1" && method === "DELETE") {
+      sendJson(
+        response,
+        200,
+        envelope("api_key_revoked", { id: "key-1", revoked: true }),
+      );
+    } else if (path === "/api/v1/webhooks" && method === "POST") {
+      assert.deepEqual(parsed, {
+        url: "https://example.com/hook",
+        events: ["analysis_completed"],
+      });
+      sendJson(
+        response,
+        201,
+        envelope("webhook", { ...hook, secret: "whsec_secret" }),
+      );
+    } else if (path === "/api/v1/webhooks" && method === "GET") {
+      sendJson(
+        response,
+        200,
+        envelope("webhooks", {
+          items: [hook],
+          count: 1,
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+    } else if (path === "/api/v1/webhooks/hook-1" && method === "GET") {
+      sendJson(response, 200, envelope("webhook", hook));
+    } else if (path === "/api/v1/webhooks/hook-1" && method === "PATCH") {
+      assert.deepEqual(parsed, { active: false });
+      sendJson(response, 200, envelope("webhook", { ...hook, active: false }));
+    } else if (path === "/api/v1/webhooks/hook-1" && method === "DELETE") {
+      sendJson(
+        response,
+        200,
+        envelope("webhook_deleted", { id: "hook-1", deleted: true }),
+      );
+    } else if (path === "/api/v1/audit/events" && method === "GET") {
+      assert.equal(url.searchParams.get("limit"), "10");
+      sendJson(
+        response,
+        200,
+        envelope("audit", {
+          items: [
+            {
+              schema_version: "1.0",
+              timestamp: 1,
+              actor: "key-1",
+              action: "key.create",
+              resource: "key:key-1",
+              outcome: "success",
+              request_id: null,
+            },
+          ],
+          count: 1,
+          has_more: false,
+          next_cursor: null,
+        }),
+      );
+    } else {
+      sendJson(
+        response,
+        404,
+        JSON.stringify({ code: "not_found", message: "no" }),
+      );
+    }
+  });
+  const client = new ObservatoryClient({
+    baseUrl: mock.url,
+    apiKey: "secret-api-key",
+  });
+
+  const events = await client.events(
+    [{ type: "contract" }],
+    { type: "contract", limit: 2 },
+  );
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event_type, "contract");
+
+  const createdJob = await client.createJob({
+    kind: "analysis",
+    idempotency_key: "k1",
+    max_attempts: 4,
+  });
+  assert.equal(createdJob.id, "job-1");
+  const jobs = await client.listJobs({ limit: 1, cursor: "Y3Vyc29y" });
+  assert.equal(jobs.items[0].id, "job-1");
+  assert.equal(jobs.next_cursor, null);
+  assert.equal((await client.getJob("job-1")).state, "queued");
+  assert.equal((await client.cancelJob("job-1")).cancelled, true);
+
+  const createdKey = await client.createKey({
+    role: "developer",
+    scopes: ["run_analysis"],
+    label: "ci",
+  });
+  assert.equal(createdKey.plaintext, "sco_key_secret");
+  const keys = await client.listKeys({ limit: 5 });
+  assert.equal(keys.has_more, true);
+  assert.equal(keys.next_cursor, "NQ");
+  assert.equal((await client.revokeKey("key-1")).revoked, true);
+
+  const createdHook = await client.createWebhook({
+    url: "https://example.com/hook",
+    events: ["analysis_completed"],
+  });
+  assert.equal(createdHook.secret, "whsec_secret");
+  const hooks = await client.listWebhooks();
+  assert.equal(hooks.items.length, 1);
+  assert.equal((await client.getWebhook("hook-1")).active, true);
+  assert.equal(
+    (await client.updateWebhook("hook-1", { active: false })).active,
+    false,
+  );
+  assert.equal((await client.deleteWebhook("hook-1")).deleted, true);
+
+  const audit = await client.listAuditEvents({ limit: 10 });
+  assert.equal(audit.items[0].action, "key.create");
+  assert.equal(mock.requests.length, 14);
+});
+
+test("errors do not include request secrets", async (t) => {
+  const mock = await startMock(t, (_request, _body, response) => {
+    sendJson(
+      response,
+      400,
+      JSON.stringify({
+        schema_version: "1.0",
+        kind: "error",
+        code: "bad_request",
+        message: "invalid key request",
+      }),
+    );
+  });
+  const client = new ObservatoryClient({
+    baseUrl: mock.url,
+    apiKey: "secret-api-key",
+  });
+
+  await assert.rejects(
+    client.createKey({ role: "admin", label: "ci" }),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.code, "bad_request");
+      assert.equal(error.message, "invalid key request");
+      const rendered = `${error.name}: ${error.message} ${JSON.stringify(error)}`;
+      assert.ok(!rendered.includes("secret-api-key"));
+      assert.ok(!rendered.includes("sco_"));
+      return true;
+    },
+  );
+});
+
 test("rejects invalid configuration", () => {
   assert.throws(
     () => new ObservatoryClient({ baseUrl: "ftp://example.invalid" }),

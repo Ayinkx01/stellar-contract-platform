@@ -111,16 +111,6 @@ impl FileKeyStore {
     }
 
     fn persist(&self) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|error| {
-                    ObservatoryError::internal(format!(
-                        "cannot create key store directory {}: {error}",
-                        parent.display()
-                    ))
-                })?;
-            }
-        }
         let document = PersistedStore {
             version: STORE_VERSION,
             keys: self
@@ -133,23 +123,61 @@ impl FileKeyStore {
         let text = serde_json::to_string_pretty(&document).map_err(|error| {
             ObservatoryError::internal(format!("cannot encode key store: {error}"))
         })?;
-        let temporary = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&temporary, text).map_err(|error| {
+        persist_private_file(&self.path, &text, "key store")
+    }
+}
+
+/// Atomically replace `path` with `text`, creating parent directories.
+///
+/// The temporary file is created with owner-only permissions on Unix before it
+/// is renamed into place, so stores holding secrets are not world-readable.
+pub(crate) fn persist_private_file(path: &Path, text: &str, kind: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| {
+                ObservatoryError::internal(format!(
+                    "cannot create {kind} directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(|error| {
+                ObservatoryError::internal(format!(
+                    "cannot write {kind} {}: {error}",
+                    temporary.display()
+                ))
+            })?;
+        file.write_all(text.as_bytes()).map_err(|error| {
+            let _ = fs::remove_file(&temporary);
             ObservatoryError::internal(format!(
-                "cannot write key store {}: {error}",
+                "cannot write {kind} {}: {error}",
                 temporary.display()
             ))
         })?;
-        fs::rename(&temporary, &self.path).map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            ObservatoryError::internal(format!(
-                "cannot replace key store {}: {error}",
-                self.path.display()
-            ))
-        })
     }
+    #[cfg(not(unix))]
+    fs::write(&temporary, text).map_err(|error| {
+        ObservatoryError::internal(format!(
+            "cannot write {kind} {}: {error}",
+            temporary.display()
+        ))
+    })?;
+    fs::rename(&temporary, path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        ObservatoryError::internal(format!("cannot replace {kind} {}: {error}", path.display()))
+    })
 }
 
 impl KeyStore for FileKeyStore {

@@ -18,19 +18,36 @@ import {
   type ApiErrorCode,
 } from "./errors.ts";
 import type {
+  ApiKeyCreated,
+  ApiKeyRecord,
+  ApiKeyRevoked,
+  AuditEvent,
   AuditReport,
   CompatibilityAssessment,
   ContractSpec,
+  CreateJobRequest,
+  CreateKeyRequest,
+  CreateWebhookRequest,
   ErrorReport,
+  EventFilterOptions,
+  EventRecord,
   FingerprintResponse,
   Health,
   InspectResponse,
   InterfaceDiff,
+  Job,
+  JobCancelled,
+  Page,
+  PageQuery,
   Readiness,
   Report,
   SpecResponse,
   SpecSummary,
+  UpdateWebhookRequest,
   VersionInfo,
+  WebhookCreated,
+  WebhookDeleted,
+  WebhookSubscription,
 } from "./models.ts";
 
 /** Default per-request timeout in milliseconds. */
@@ -182,9 +199,172 @@ export class ObservatoryClient {
     );
   }
 
+  events(
+    fixture: unknown,
+    filter?: EventFilterOptions,
+    options?: RequestOptions,
+  ): Promise<EventRecord[]> {
+    return this.#request(
+      "events",
+      "POST",
+      "/api/v1/contracts/events",
+      { fixture, ...filter },
+      options,
+    );
+  }
+
+  createJob(
+    request: CreateJobRequest,
+    options?: RequestOptions,
+  ): Promise<Job> {
+    return this.#request("job", "POST", "/api/v1/jobs", request, options);
+  }
+
+  listJobs(query?: PageQuery, options?: RequestOptions): Promise<Page<Job>> {
+    return this.#request(
+      "jobs",
+      "GET",
+      `/api/v1/jobs${queryString(query)}`,
+      undefined,
+      options,
+    );
+  }
+
+  getJob(id: string, options?: RequestOptions): Promise<Job> {
+    return this.#request(
+      "job",
+      "GET",
+      `/api/v1/jobs${queryString({ id })}`,
+      undefined,
+      options,
+    );
+  }
+
+  cancelJob(id: string, options?: RequestOptions): Promise<JobCancelled> {
+    return this.#request(
+      "job_cancelled",
+      "POST",
+      "/api/v1/jobs/cancel",
+      { id },
+      options,
+    );
+  }
+
+  createKey(
+    request: CreateKeyRequest,
+    options?: RequestOptions,
+  ): Promise<ApiKeyCreated> {
+    return this.#request(
+      "api_key",
+      "POST",
+      "/api/v1/keys",
+      request,
+      options,
+    );
+  }
+
+  listKeys(
+    query?: PageQuery,
+    options?: RequestOptions,
+  ): Promise<Page<ApiKeyRecord>> {
+    return this.#request(
+      "api_keys",
+      "GET",
+      `/api/v1/keys${queryString(query)}`,
+      undefined,
+      options,
+    );
+  }
+
+  revokeKey(id: string, options?: RequestOptions): Promise<ApiKeyRevoked> {
+    return this.#request(
+      "api_key_revoked",
+      "DELETE",
+      `/api/v1/keys/${encodeURIComponent(id)}`,
+      undefined,
+      options,
+    );
+  }
+
+  createWebhook(
+    request: CreateWebhookRequest,
+    options?: RequestOptions,
+  ): Promise<WebhookCreated> {
+    return this.#request(
+      "webhook",
+      "POST",
+      "/api/v1/webhooks",
+      request,
+      options,
+    );
+  }
+
+  listWebhooks(
+    query?: PageQuery,
+    options?: RequestOptions,
+  ): Promise<Page<WebhookSubscription>> {
+    return this.#request(
+      "webhooks",
+      "GET",
+      `/api/v1/webhooks${queryString(query)}`,
+      undefined,
+      options,
+    );
+  }
+
+  getWebhook(
+    id: string,
+    options?: RequestOptions,
+  ): Promise<WebhookSubscription> {
+    return this.#request(
+      "webhook",
+      "GET",
+      `/api/v1/webhooks/${encodeURIComponent(id)}`,
+      undefined,
+      options,
+    );
+  }
+
+  updateWebhook(
+    id: string,
+    request: UpdateWebhookRequest,
+    options?: RequestOptions,
+  ): Promise<WebhookSubscription> {
+    return this.#request(
+      "webhook",
+      "PATCH",
+      `/api/v1/webhooks/${encodeURIComponent(id)}`,
+      request,
+      options,
+    );
+  }
+
+  deleteWebhook(id: string, options?: RequestOptions): Promise<WebhookDeleted> {
+    return this.#request(
+      "webhook_deleted",
+      "DELETE",
+      `/api/v1/webhooks/${encodeURIComponent(id)}`,
+      undefined,
+      options,
+    );
+  }
+
+  listAuditEvents(
+    query?: PageQuery,
+    options?: RequestOptions,
+  ): Promise<Page<AuditEvent>> {
+    return this.#request(
+      "audit",
+      "GET",
+      `/api/v1/audit/events${queryString(query)}`,
+      undefined,
+      options,
+    );
+  }
+
   async #request<T>(
     kind: string,
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     path: string,
     body: unknown,
     options?: RequestOptions,
@@ -256,6 +436,22 @@ export class ObservatoryClient {
   }
 }
 
+function queryString(
+  params: Record<string, string | number | undefined> | undefined,
+): string {
+  if (params === undefined) {
+    return "";
+  }
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) {
+      search.set(key, String(value));
+    }
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
 function apiError(status: number, text: string): ObservatoryError {
   let body: Partial<ErrorReport> = {};
   try {
@@ -284,17 +480,38 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 export type {
+  ApiKeyCreated,
+  ApiKeyRecord,
+  ApiKeyRevoked,
+  AuditEvent,
   AuditReport,
   CompatibilityAssessment,
   ContractSpec,
+  CreateJobRequest,
+  CreateKeyRequest,
+  CreateWebhookRequest,
+  EventFilterOptions,
+  EventRecord,
   FingerprintResponse,
   Health,
   InspectResponse,
   InterfaceDiff,
+  Job,
+  JobCancelled,
+  JobState,
+  Page,
+  PageQuery,
+  Permission,
   Readiness,
+  Role,
   SpecResponse,
   SpecSummary,
+  UpdateWebhookRequest,
   VersionInfo,
+  WebhookCreated,
+  WebhookDeleted,
+  WebhookEventName,
+  WebhookSubscription,
 };
 export type { ApiErrorCode };
 export {

@@ -225,13 +225,26 @@ impl Api {
     /// survive a restart.
     #[must_use]
     pub fn with_key_store(config: PlatformConfig, keys: Box<dyn KeyStore>) -> Self {
+        Self::with_stores(config, keys, WebhookStore::new())
+    }
+
+    /// Create an API backed by explicit key and webhook stores.
+    ///
+    /// Use [`observatory_platform::WebhookStore::open`] to persist webhook
+    /// subscriptions across restarts.
+    #[must_use]
+    pub fn with_stores(
+        config: PlatformConfig,
+        keys: Box<dyn KeyStore>,
+        webhooks: WebhookStore,
+    ) -> Self {
         let limiter = RateLimiter::new(config.rate_limit);
         Api {
             observatory: Observatory::new(),
             keys: RwLock::new(keys),
             audit: RwLock::new(AuditLog::default()),
             jobs: RwLock::new(JobQueue::new(2)),
-            webhooks: RwLock::new(WebhookStore::new()),
+            webhooks: RwLock::new(webhooks),
             limiter,
             config,
             counter: AtomicU64::new(0),
@@ -980,7 +993,8 @@ impl Api {
                     .webhooks
                     .write()
                     .expect("webhook store poisoned")
-                    .delete(id);
+                    .delete(id)
+                    .map_err(ApiError::from)?;
                 if removed {
                     Ok(response(
                         200,
@@ -1781,6 +1795,58 @@ mod tests {
         let mut again = get_request(&format!("/api/v1/webhooks/{id}"));
         again.method = "DELETE".to_string();
         assert_eq!(api.handle(&with_key(again, &key), "ip", 0).status, 404);
+    }
+
+    #[test]
+    fn disk_backed_webhooks_survive_api_restart() {
+        let dir =
+            std::env::temp_dir().join(format!("observatory-api-webhooks-{}", std::process::id()));
+        let path = dir.join("webhooks.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = PlatformConfig {
+            webhook_store_path: Some(path.clone()),
+            ..PlatformConfig::default()
+        };
+
+        let (id, secret) = {
+            let api = Api::with_stores(
+                config.clone(),
+                Box::new(ApiKeyStore::new()),
+                WebhookStore::open(&path).unwrap(),
+            );
+            let key = api.generate_key(Role::Maintainer, "hooks").unwrap();
+            let create = with_key(post("/api/v1/webhooks", webhook_body()), &key);
+            let response = api.handle(&create, "ip", 0);
+            assert_eq!(response.status, 201);
+            let body: Value = serde_json::from_slice(&response.body).unwrap();
+            (
+                body["data"]["id"].as_str().unwrap().to_string(),
+                body["data"]["secret"].as_str().unwrap().to_string(),
+            )
+        };
+
+        let api = Api::with_stores(
+            config,
+            Box::new(ApiKeyStore::new()),
+            WebhookStore::open(&path).unwrap(),
+        );
+        let key = api.generate_key(Role::Maintainer, "hooks").unwrap();
+        let get = with_key(get_request(&format!("/api/v1/webhooks/{id}")), &key);
+        let got = api.handle(&get, "ip", 0);
+        assert_eq!(got.status, 200);
+        let body = String::from_utf8_lossy(&got.body);
+        assert!(body.contains("\"analysis_completed\""));
+        assert!(!body.contains("\"secret\""));
+        assert!(!body.contains(&secret));
+
+        let list = with_key(get_request("/api/v1/webhooks"), &key);
+        let listed = api.handle(&list, "ip", 0);
+        assert_eq!(listed.status, 200);
+        let listed_body = String::from_utf8_lossy(&listed.body);
+        assert!(listed_body.contains(&id));
+        assert!(!listed_body.contains(&secret));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -138,6 +138,9 @@ pub struct ApiSection {
     /// Optional CORS policy; an empty allow-list denies every cross-origin call.
     #[serde(default)]
     pub cors: CorsSection,
+    /// Optional file path for persistent webhook subscriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_store_path: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -151,6 +154,7 @@ impl Default for ApiSection {
             rate_limit: None,
             route_limits: BTreeMap::new(),
             cors: CorsSection::default(),
+            webhook_store_path: None,
         }
     }
 }
@@ -445,6 +449,12 @@ impl ProjectConfig {
                 )
             })
             .collect()
+    }
+
+    /// Resolve the webhook store file path, if configured.
+    #[must_use]
+    pub fn webhook_store_path(&self) -> Option<&Path> {
+        self.api.webhook_store_path.as_deref()
     }
 
     /// Resolve the default network label, if configured.

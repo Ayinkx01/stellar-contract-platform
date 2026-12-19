@@ -1,6 +1,7 @@
 //! Platform configuration with strict validation.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use observatory_core::{Network, ObservatoryError, Result};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,10 @@ pub struct PlatformConfig {
     /// Cross-origin resource sharing policy. Denies all origins by default.
     #[serde(default)]
     pub cors: CorsConfig,
+    /// Optional file path for persistent webhook subscriptions. Absent keeps
+    /// the in-memory store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_store_path: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -41,6 +46,7 @@ impl Default for PlatformConfig {
             rate_limit: RateLimitConfig::default(),
             route_limits: BTreeMap::new(),
             cors: CorsConfig::default(),
+            webhook_store_path: None,
         }
     }
 }

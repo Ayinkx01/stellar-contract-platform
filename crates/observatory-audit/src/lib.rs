@@ -327,11 +327,27 @@ const RULE_DESCRIPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Canonical repository URL used in SARIF `informationUri` and rule `helpUri`.
+const REPOSITORY_URL: &str = "https://github.com/AyinkxLab/stellar-contract-platform";
+
 fn rule_description(id: &str) -> &'static str {
     RULE_DESCRIPTIONS
         .iter()
         .find(|(rule, _)| *rule == id)
         .map_or("Audit rule", |(_, description)| description)
+}
+
+/// Documentation anchor for a rule in `docs/security.md`: the lowercased id.
+fn rule_anchor(id: &str) -> String {
+    id.to_ascii_lowercase()
+}
+
+/// Stable `helpUri` for a rule: repository docs page plus its anchor.
+fn rule_help_uri(id: &str) -> String {
+    format!(
+        "{REPOSITORY_URL}/blob/main/docs/security.md#{}",
+        rule_anchor(id)
+    )
 }
 
 /// Map an audit severity to a SARIF result level.
@@ -362,9 +378,12 @@ pub fn to_sarif(report: &AuditReport) -> serde_json::Value {
     let mut seen = BTreeSet::new();
     for finding in &findings {
         if seen.insert(finding.id.as_str()) {
+            let description = rule_description(&finding.id);
             rules.push(serde_json::json!({
                 "id": finding.id,
-                "shortDescription": { "text": rule_description(&finding.id) },
+                "shortDescription": { "text": description },
+                "help": { "text": description },
+                "helpUri": rule_help_uri(&finding.id),
                 "defaultConfiguration": { "level": sarif_level(finding.severity) },
             }));
         }
@@ -394,7 +413,7 @@ pub fn to_sarif(report: &AuditReport) -> serde_json::Value {
             "tool": {
                 "driver": {
                     "name": "stellar-contract-platform",
-                    "informationUri": "https://github.com/AyinkxLab/stellar-contract-platform",
+                    "informationUri": REPOSITORY_URL,
                     "rules": rules,
                 }
             },
@@ -1785,6 +1804,63 @@ mod tests {
                 "function.empty-name|function::second",
             ]
         );
+    }
+
+    #[test]
+    fn sarif_rules_link_to_documented_anchors() {
+        let report = AuditReport::from_findings(
+            RULE_IDS
+                .iter()
+                .map(|id| finding(id, None, FindingSeverity::Warn))
+                .collect(),
+        );
+        let document = to_sarif(&report);
+        let rules = document["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .expect("rules array");
+        assert_eq!(rules.len(), RULE_IDS.len());
+        let doc = include_str!("../../../docs/security.md");
+        let base = format!(
+            "{}/blob/main/docs/security.md#",
+            "https://github.com/AyinkxLab/stellar-contract-platform"
+        );
+        for rule in rules {
+            let id = rule["id"].as_str().expect("rule id");
+            let expected_help_uri = format!("{base}{}", id.to_ascii_lowercase());
+            assert_eq!(
+                rule["helpUri"].as_str(),
+                Some(expected_help_uri.as_str()),
+                "unexpected helpUri for {id}"
+            );
+            assert!(rule["help"]["text"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty()));
+            assert!(
+                doc.contains(&format!("<a id=\"{}\"></a>", id.to_ascii_lowercase())),
+                "rule `{id}` anchor is missing from docs/security.md"
+            );
+        }
+
+        for (id, anchor) in [
+            (
+                "spec.error",
+                "https://github.com/AyinkxLab/stellar-contract-platform/blob/main/docs/security.md#spec.error",
+            ),
+            (
+                "artifact.no-code",
+                "https://github.com/AyinkxLab/stellar-contract-platform/blob/main/docs/security.md#artifact.no-code",
+            ),
+            (
+                "naming.mixed-script",
+                "https://github.com/AyinkxLab/stellar-contract-platform/blob/main/docs/security.md#naming.mixed-script",
+            ),
+        ] {
+            let rule = rules
+                .iter()
+                .find(|rule| rule["id"] == id)
+                .expect("sample rule");
+            assert_eq!(rule["helpUri"], anchor);
+        }
     }
 
     #[test]

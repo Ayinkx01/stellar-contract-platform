@@ -33,7 +33,8 @@ pub use rbac::{authorize, authorize_with_scopes, validate_scopes, Permission, Ro
 pub use service::Observatory;
 pub use store::FileKeyStore;
 pub use webhook::{
-    validate_webhook_url, WebhookCreated, WebhookEvent, WebhookStore, WebhookSubscription,
+    validate_webhook_url, WebhookBackend, WebhookCreated, WebhookEvent, WebhookStore,
+    WebhookSubscription, WEBHOOK_STORE_VERSION,
 };
 pub use webhook_delivery::{
     deliver, sign, verify, Clock, DeliveryOutcome, DeliveryStatus, HttpTransport, Sleeper,
