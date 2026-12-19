@@ -75,6 +75,33 @@ runs:
       run: |
         set -uo pipefail
         report="${INPUT_REPORT:-observatory-report.json}"
+        publish_summary() {
+          local code="$1"
+          local report_path="$2"
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+          local script="${GITHUB_ACTION_PATH:-}/summary.py"
+          local python=""
+          if command -v python3 >/dev/null 2>&1; then
+            python=python3
+          elif command -v python >/dev/null 2>&1; then
+            python=python
+          fi
+          if [ -n "$python" ] && [ -f "$script" ]; then
+            "$python" "$script" --command "$INPUT_COMMAND" --exit-code "$code" --report "$report_path" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          else
+            {
+              echo "## Stellar Contract Observatory: ${INPUT_COMMAND:-unknown}"
+              echo
+              echo "| Result | Exit code |"
+              echo "| --- | --- |"
+              if [ "$code" = "0" ]; then
+                echo "| passed | 0 |"
+              else
+                echo "| failed | $code |"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+        }
         case "$INPUT_COMMAND" in
           inspect)
             args=(inspect "$INPUT_WASM" --json)
@@ -85,6 +112,7 @@ runs:
           diff)
             if [ -z "$INPUT_BASELINE" ]; then
               echo "::error::baseline is required for diff"
+              publish_summary 2 ""
               exit 2
             fi
             args=(diff "$INPUT_BASELINE" "$INPUT_WASM" --json)
@@ -92,12 +120,14 @@ runs:
           compat)
             if [ -z "$INPUT_BASELINE" ]; then
               echo "::error::baseline is required for compat"
+              publish_summary 2 ""
               exit 2
             fi
             args=(compat "$INPUT_BASELINE" "$INPUT_WASM" --json)
             ;;
           *)
             echo "::error::unsupported command '$INPUT_COMMAND'; expected inspect, diff, or compat"
+            publish_summary 2 ""
             exit 2
             ;;
         esac
@@ -109,4 +139,5 @@ runs:
         cat "$report"
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         echo "report=$report" >> "$GITHUB_OUTPUT"
+        publish_summary "$code" "$report"
         exit "$code"

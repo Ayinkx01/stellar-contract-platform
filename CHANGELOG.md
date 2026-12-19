@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI: the observatory composite action appends a bounded Markdown job summary
+  (command result, exit code, and top findings) to `GITHUB_STEP_SUMMARY` when
+  running in GitHub Actions. Output outside Actions is unchanged. See
+  `docs/ci.md`.
 - Events: normalized records retain bounded base64 `ScVal` XDR in
   `raw_topics` and `raw_data`, allowing downstream tools to independently
   decode the exact topic and data values (#88).

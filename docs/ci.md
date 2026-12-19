@@ -121,6 +121,15 @@ deterministic analysis helper, not a security audit or certification.
 Outputs: `exit-code` (the CLI exit code) and `report` (the written path). A Rust
 toolchain is required; add `dtolnay/rust-toolchain` before the action.
 
+When `GITHUB_STEP_SUMMARY` is set (inside GitHub Actions), the action appends a
+bounded Markdown section to the job summary with the command result, exit code,
+and up to ten top findings or changes. Table cells are escaped, long values are
+truncated, and error reports show only the stable error code; full output stays
+in the step log and report artifact. If Python is unavailable the action falls
+back to a minimal result table. Outside GitHub Actions the step summary is not
+written and exit codes are unchanged. The summary helper has unit tests in
+`.github/actions/observatory/test_summary.py`.
+
 ```yaml
 name: Contract checks
 on: pull_request
