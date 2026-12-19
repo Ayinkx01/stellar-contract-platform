@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI: the test job matrix runs the locked workspace test suite on Linux, macOS,
+  and Windows with per-runner Rust caching, and `docs/testing.md` documents the
+  supported platforms, Unix/Windows test gating rules, and branch-protection
+  checks. See `docs/ci.md`.
 - Docs: report schema versioning and deprecation policy covering additive versus
   breaking changes, `schema_version` bumps, deprecation timelines, supported
   versions, and schema test requirements. See `docs/schema-versioning.md`.

@@ -84,6 +84,25 @@ The GitHub Actions definition for this job is supplied in the pull request that
 added the fixtures and is not committed here; commit it as
 `.github/workflows/compat.yml` to enable the check.
 
+## Branch protection
+
+For `main`, require these pull-request checks from the `CI` workflow so a
+change cannot merge with a broken platform or drift in generated artifacts:
+
+- `Format`
+- `Clippy`
+- `OpenAPI sync`
+- `Test (ubuntu-latest)`, `Test (macos-latest)`, and `Test (windows-latest)`
+- `MSRV (1.88.0)`
+- `Package dry run`
+- `Docs`
+
+`Coverage` can be required once its advisory floor is raised; while the floor
+is `0` it is informative only. The dependency security audit is path-triggered
+and scheduled, so require it only if the repository uses a merge queue or a
+separate always-on audit policy. Keep the three `Test (...)` checks required
+individually: a single platform passing does not cover the others.
+
 ## Coverage
 
 The `Coverage` CI job runs `cargo-llvm-cov` on pull requests and pushes to
