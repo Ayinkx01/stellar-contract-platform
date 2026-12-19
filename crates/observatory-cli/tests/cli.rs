@@ -1046,6 +1046,91 @@ fn policy_file_selects_rules_and_echoes_the_resolved_policy() {
 }
 
 #[test]
+fn schema_command_prints_every_report_schema_byte_identically() {
+    let schema_dir = format!("{}/../../docs/schemas", env!("CARGO_MANIFEST_DIR"));
+    let mut kinds: Vec<String> = std::fs::read_dir(&schema_dir)
+        .expect("read docs/schemas")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter_map(|name| name.strip_suffix(".schema.json").map(str::to_string))
+        .filter(|kind| kind != "interface")
+        .collect();
+    kinds.sort_unstable();
+
+    let list = binary()
+        .args(["schema", "--list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        String::from_utf8(list).expect("utf-8 list"),
+        kinds
+            .iter()
+            .map(|kind| format!("{kind}\n"))
+            .collect::<String>(),
+        "schema --list must match the report schemas on disk"
+    );
+
+    for kind in &kinds {
+        let expected = std::fs::read_to_string(format!("{schema_dir}/{kind}.schema.json"))
+            .unwrap_or_else(|error| panic!("cannot read schema `{kind}`: {error}"));
+        let output = binary()
+            .args(["schema", kind])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert_eq!(
+            String::from_utf8(output).expect("utf-8 schema"),
+            expected,
+            "bundled schema for `{kind}` differs from docs/schemas"
+        );
+    }
+}
+
+#[test]
+fn schema_command_rejects_unknown_and_missing_kinds_listing_valid_kinds() {
+    let list = binary()
+        .args(["schema", "--list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let listed = String::from_utf8(list).expect("utf-8 list");
+    let valid = listed.lines().collect::<Vec<_>>().join(", ");
+
+    binary()
+        .args(["schema", "not-a-kind"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("unknown schema kind `not-a-kind`"))
+        .stderr(predicate::str::contains(&valid));
+
+    binary()
+        .args(["schema"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("schema requires a report kind"))
+        .stderr(predicate::str::contains(&valid));
+}
+
+#[test]
+fn schema_command_does_not_require_a_config_file() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    binary()
+        .current_dir(directory.path())
+        .args(["schema", "inspect"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"kind\": { \"const\": \"inspect\" }",
+        ));
+}
+
+#[test]
 fn verify_batch_reports_aggregate_status_from_a_manifest() {
     let wasm = module_with_spec(&[spec_function("hello", &[], Some(ScSpecTypeDef::Bool))]);
     let wasm_file = write_temp(&wasm, ".wasm");
