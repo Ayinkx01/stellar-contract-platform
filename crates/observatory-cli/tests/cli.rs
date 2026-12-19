@@ -402,6 +402,60 @@ fn format_json_matches_the_json_flag() {
 }
 
 #[test]
+fn json_compact_emits_single_line_identical_to_pretty() {
+    let pretty = binary()
+        .args(["doctor", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let compact = binary()
+        .args(["doctor", "--json", "--compact"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let pretty_text = String::from_utf8(pretty).expect("utf-8 pretty JSON");
+    let compact_text = String::from_utf8(compact).expect("utf-8 compact JSON");
+    let pretty_value: serde_json::Value =
+        serde_json::from_str(&pretty_text).expect("valid pretty JSON");
+    let compact_value: serde_json::Value =
+        serde_json::from_str(&compact_text).expect("valid compact JSON");
+    assert_eq!(pretty_value, compact_value);
+    assert!(compact_text.ends_with('\n'));
+    assert_eq!(compact_text.matches('\n').count(), 1);
+}
+
+#[test]
+fn compact_requires_json_output() {
+    binary()
+        .args(["doctor", "--compact"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--compact requires JSON output"));
+    binary()
+        .args(["doctor", "--format", "text", "--compact"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--compact requires JSON output"));
+    let file = write_temp(&minimal_module(), ".wasm");
+    binary()
+        .args([
+            "inspect",
+            file.path().to_str().unwrap(),
+            "--security",
+            "--format",
+            "sarif",
+            "--compact",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--compact requires JSON output"));
+}
+
+#[test]
 fn inspect_security_emits_deterministic_sarif() {
     let file = write_temp(&minimal_module(), ".wasm");
     let path = file.path().to_str().unwrap().to_string();
