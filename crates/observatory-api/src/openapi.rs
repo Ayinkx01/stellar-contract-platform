@@ -253,8 +253,9 @@ fn operation_for(method: &str, path: &str) -> Value {
     }
     if path == METRICS_PATH {
         operation["description"] = json!(
-            "Aggregate request counters. Returns Prometheus text exposition by default \
-             and the same counters as JSON with `?format=json`."
+            "Aggregate request counters grouped by normalized route and status. \
+             Returns Prometheus text exposition by default and the same counters \
+             as JSON with `?format=json`; no secrets or resource identifiers are exposed."
         );
         operation["parameters"] = json!([{
             "name": "format",
