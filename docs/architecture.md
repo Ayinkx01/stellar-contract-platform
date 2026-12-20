@@ -30,7 +30,9 @@ untrusted code, and separates *description* (what changed) from *judgement*
 ```
 
 Dependencies point downward. Lower-level crates never depend on higher-level
-ones. The CLI is the only crate that composes the whole graph.
+ones. The CLI composes the engine and platform layers; `observatory-platform`
+wraps the engine, `observatory-api` wraps the platform, and
+`observatory-client` is a standalone consumer of the REST API.
 
 ## Crate responsibilities
 
@@ -43,13 +45,17 @@ ones. The CLI is the only crate that composes the whole graph.
 | `observatory-events` | event fixture decoding, normalization, filtering | core |
 | `observatory-diff` | interface diffing and change classification | core, interface, spec |
 | `observatory-compat` | compatibility policy and verdicts | core, diff, interface, spec |
-| `observatory-rpc` | transport abstraction, typed models, mock/fixture transport | core |
-| `observatory-deployment` | deployed contract inspection, WASM hash recovery | core, rpc |
-| `observatory-verify` | verification verdicts, interface comparison, build metadata | core, compat, deployment, diff, interface, rpc, wasm |
-| `observatory-audit` | bounded heuristics | core, interface, spec, wasm |
-| `observatory-output` | report envelopes, JSON rendering | core |
+| `observatory-rpc` | transport abstraction, typed models, retry policy, SSRF policy, mock/fixture transport, live HTTPS transport behind the `live` feature | core |
+| `observatory-deployment` | deployed contract inspection, WASM hash recovery | core, diff, interface, rpc, wasm |
+| `observatory-verify` | verification verdicts, artifact and interface comparison, metadata comparison, repro/SBOM | core, compat, deployment, diff, interface, rpc, wasm |
+| `observatory-audit` | bounded heuristics, configurable rules, SARIF | core, interface, spec, wasm |
+| `observatory-output` | report envelopes, JSON rendering, bundled JSON Schemas | core |
+| `observatory-platform` | service layer, configuration and env overrides, auth/RBAC, rate limits, jobs, persistence, webhooks and signed delivery | engine crates |
+| `observatory-api` | versioned REST API, HTTP adapter, metrics, OpenAPI | core, platform, output |
+| `observatory-client` | typed Rust REST client | core, output, engine report types |
 | `observatory-cli` | command-line interface | all of the above |
 | `observatory-testutil` | deterministic fixture builders | core, stellar-xdr |
+| `fuzz/` (not a workspace member) | `cargo-fuzz` targets for spec, WASM, and interface diff/compat parsing | engine crates |
 
 ## Data flow
 
@@ -92,8 +98,11 @@ RPC fixture ──► observatory-rpc ──► observatory-deployment ──►
   comparing fingerprints. See
   [interface schema versioning](interface-schema-versioning.md).
 - **Offline by default.** No unit test touches the network. The RPC layer is
-  transport-agnostic and ships a deterministic mock/fixture transport.
-- **Machine-readable first.** Every report is wrapped in a versioned envelope.
+  transport-agnostic, ships a deterministic mock/fixture transport, and keeps
+  the live HTTPS transport behind the opt-in `live` feature; the CLI still
+  requires fixtures for deployment and verification commands.
+- **Machine-readable first.** Every report is wrapped in a versioned envelope,
+  with JSON Schemas under [`docs/schemas/`](schemas/README.md).
 
 Each of these decisions has a recorded rationale and history in the
 [architecture decision records](adr/README.md): never execute WASM
@@ -106,42 +115,50 @@ Each of these decisions has a recorded rationale and history in the
 
 ## Extension points
 
-- Add a `Transport` implementation to enable a live RPC provider.
+- `observatory-rpc::Transport` is implemented by `MockTransport` and the
+  feature-gated `HttpTransport` (`live` feature; see
+  [deployment.md](deployment.md#live-https-transport)); additional providers can
+  implement the same trait.
 - Add diff/compat rules by extending `observatory-compat` policy.
-- Add audit rules by appending findings in `observatory-audit`.
-- Add output formats by extending `observatory-output`.
+- Add audit rules in `observatory-audit` and register them in `docs/security.md`.
+- Add output formats by extending `observatory-output` and, for CLI reports,
+  `observatory-cli`.
 
 ## Implementation matrix
 
-Status is based on source and tests, not on the roadmap. Evidence is the crate
-and its test suite.
+Status is based on source and tests, not on the roadmap. Evidence links to the
+crate or document that describes the shipped behaviour; "Known gaps" lists
+limits confirmed by that evidence.
 
-| Capability | Status | Evidence | Missing work |
-| ---------- | ------ | -------- | ------------ |
-| WASM inspection | Implemented | `observatory-wasm`, 8 tests | start/data/element/table detail (#4) |
-| Artifact fingerprint | Implemented | `observatory-wasm::artifact_fingerprint` | — |
-| Contract metadata | Implemented | `observatory-verify` parses `contractmetav0`/`contractenvmetav0` | typed key model (#18) |
-| Contract spec parsing | Implemented | `observatory-spec`, 9 tests | forward-compat entry kinds (#6) |
-| Interface model | Implemented | `observatory-interface`, 7 tests | JSON schema (#34) |
-| Interface diff | Implemented | `observatory-diff` incl. rename detection and Markdown | — |
-| Compatibility | Implemented | `observatory-compat`, 7 tests | policy file (#12) |
-| Events | Implemented | `observatory-events`, 7 tests | raw XDR (#10), RPC (#36) |
-| RPC abstraction | Implemented (mock/fixture) | `observatory-rpc`, 6 tests | live HTTPS transport (#13) |
-| Deployment inspection | Implemented (fixture) | `observatory-deployment`, 6 tests | deployed WASM fetch (#14) |
-| Verification | Implemented (hash only) | `observatory-verify`, 5 tests | deployed interface comparison (#15) |
-| Reproducibility metadata | Implemented (parse/compare) | `observatory-verify` | rebuild workflow (future) |
-| Security heuristics | Implemented (bounded) | `observatory-audit`, 5 tests | more rules (#21), FP corpus (#22) |
-| JSON reports | Implemented | `observatory-output` + API envelope | JSON schemas (#24) |
-| CLI | Implemented | `observatory-cli`, 10 e2e tests | completions (#25), `--format` (#38) |
-| REST API | Implemented | `observatory-api`, 18 tests | deployed endpoints, more routes |
-| Authentication | Implemented (API keys) | `observatory-platform` auth, 4 tests | key rotation |
-| Authorization (RBAC) | Implemented | `observatory-platform` rbac, 3 tests | resource-level roles |
-| Rate limiting | Implemented (fixed window, per-route) | `observatory-platform` ratelimit | distributed limiting |
-| OpenAPI | Implemented + sync test | `observatory-api::openapi` | richer schemas |
-| Webhooks | Registration + signed delivery implemented | `observatory-platform::webhook` / `webhook_delivery`, loopback tests | richer event catalog |
-| SDKs | Missing | — | #new (backlog) |
-| Persistence | API keys via `FileKeyStore` | `observatory-platform::store` | users, audit events |
-| Live RPC | Missing | — | #13 |
+| Capability | Status | Evidence | Known gaps |
+| ---------- | ------ | -------- | ---------- |
+| WASM inspection | Implemented (core modules) | `observatory-wasm`; [contract-inspection.md](contract-inspection.md) | Component-model binaries are rejected; deeper section coverage tracked in the backlog. |
+| Artifact fingerprint | Implemented | `observatory-wasm::artifact_fingerprint` | Selectable alternative hash algorithms are roadmap work. |
+| Contract metadata | Implemented | `observatory-verify` parses `contractmetav0`/`contractenvmetav0` with real XDR types; [reproducibility.md](reproducibility.md) | Metadata keys are an open vocabulary; source rebuild is not performed. |
+| Contract spec parsing | Implemented | `observatory-spec`; [contract-specifications.md](contract-specifications.md) | Unknown future entry kinds stop decoding with an explicit `unsupported` error. |
+| Interface model | Implemented | `observatory-interface`; [interface schema versioning](interface-schema-versioning.md); [`interface.schema.json`](schemas/interface.schema.json) | — |
+| Interface diff | Implemented | `observatory-diff`, including heuristic rename detection and `--markdown`; [interface-diff.md](interface-diff.md) | Rename pairing is heuristic (only unambiguous identical-shape pairs). |
+| Compatibility | Implemented | `observatory-compat`, including policy files via `--policy-file`; [compatibility.md](compatibility.md) | — |
+| Events | Implemented | `observatory-events`: fixture, raw `ContractEvent` XDR, and mock `getEvents` pages; [events.md](events.md) | CLI reads events only from fixtures; no live event fetch. |
+| RPC abstraction and live transport | Implemented (`live` feature) | `observatory-rpc`: `Transport`, `MockTransport`, retry policy, SSRF policy, feature-gated `HttpTransport`; [deployment.md](deployment.md#live-https-transport) | Live transport is off by default and not wired into CLI commands. |
+| Deployment inspection | Implemented (fixture CLI; live transport in library) | `observatory-deployment`; [deployment.md](deployment.md) | CLI requires `--rpc-fixture`; live deployed-code retrieval is not wired in. |
+| Verification | Implemented (artifact hash and interface comparison) | `observatory-verify`: `verify artifact`, `verify interface` (via `DeployedCodeSource`), metadata comparison, `ci.fail_on`; [verification.md](verification.md); [configuration.md](configuration.md) | CLI reads deployed code only through fixtures; never claims source-level verification. |
+| Reproducibility metadata | Implemented (parse/compare, dependencies, minimal SBOM) | `observatory-verify` and CLI `repro`; [reproducibility.md](reproducibility.md) | No rebuild workflow; source reproducibility is reported as `not_performed`. |
+| Security heuristics | Implemented (bounded, configurable) | `observatory-audit`: rule registry, allow-list/severity config, baseline suppressions, SARIF; [security.md](security.md) | They are heuristics, not an audit or certification; more rules and a false-positive corpus remain roadmap work. |
+| JSON reports and schemas | Implemented | `observatory-output`; [schemas/README.md](schemas/README.md); [schema-versioning.md](schema-versioning.md) | — |
+| CLI | Implemented | `observatory-cli`: inspection, spec, events, diff/compat, fingerprint, deployment, verify, repro, config, api, schema, completions; [cli.md](cli.md) | Deployment/verification commands remain fixture-backed. |
+| REST API | Implemented (local/test-grade adapter) | `observatory-api`: `/api/v1` routes, metrics, jobs, keys, audit events, webhook endpoints, pagination, idempotency; [API.md](API.md) | Bundled HTTP/1.1 adapter is not a hardened edge server; deployment/verify routes over live RPC are not included. |
+| Authentication | Implemented (API keys, scopes) | `observatory-platform` auth/store; [API.md](API.md#authentication) | Default store is in memory; `FileKeyStore` is opt-in and there are no user accounts. |
+| Authorization (RBAC) | Implemented | `observatory-platform` rbac; [API.md](API.md#authorization) | Role-based with optional scopes; no per-resource ACLs. |
+| Rate limiting | Implemented (fixed window, per-route) | `observatory-platform` ratelimit; [API.md](API.md#rate-limiting) | Process-local and in-memory; no distributed limiter. |
+| OpenAPI | Implemented with sync test | `observatory-api::openapi`; [API.md](API.md#openapi-synchronization) | Schemas cover request bodies; richer response schemas remain future work. |
+| Webhooks | Implemented (registration + signed delivery) | `observatory-platform::webhook` / `webhook_delivery`; [webhooks.md](webhooks.md); [API.md](API.md#webhook-subscriptions) | Built-in delivery transport covers loopback HTTP and non-loopback plaintext only with explicit opt-in; HTTPS needs a TLS-capable `WebhookTransport`. |
+| SDKs | Implemented (Rust and TypeScript) | `crates/observatory-client`; `sdks/typescript`; [sdk.md](sdk.md) | Python client not started. |
+| Persistence | Partial | API keys via `observatory-platform::store::FileKeyStore`; webhook subscriptions via optional `api.webhook_store_path`; [configuration.md](configuration.md); [API.md](API.md#not-included) | Users, jobs, rate-limit windows, and audit events remain in memory only. |
+| Configuration | Implemented | `observatory-platform` project/config; `observatory-cli config show`; [configuration.md](configuration.md) | Deliberately small `OBSERVATORY_*` override set; no config-file writer. |
+| GitHub Action | Implemented | `.github/actions/observatory` (`inspect`, `diff`, `compat`); [ci.md](ci.md#github-action) | Three commands only; not a security audit or certification. |
+| Fuzzing | Implemented (three targets) | `fuzz/` (`spec_parse`, `wasm_inspect`, `interface_diff`) and scheduled `Fuzz smoke` workflow; [testing.md](testing.md#fuzzing) | Separate nightly `cargo-fuzz` crate; no event-parser target yet. |
+| Live RPC | Partial (library only) | `observatory-rpc/src/live.rs` behind the `live` feature, with endpoint validation and `SsrfPolicy`; [deployment.md](deployment.md#live-https-transport) | CLI `deployment`/`verify` commands still require fixtures. |
 
 ## Platform layer
 
@@ -158,12 +175,19 @@ Application services (observatory-platform::service::Observatory)
 Contract-intelligence engine (wasm/spec/interface/diff/compat/...)
 ```
 
-- `observatory-platform` owns authentication, authorization, rate limiting, and
-  configuration. It depends on the engine; the engine never depends on it.
-- `observatory-api` owns HTTP concerns, request DTOs, routing, and OpenAPI. It
-  contains no analysis logic.
+- `observatory-platform` owns authentication, authorization, rate limiting,
+  configuration and environment overrides, jobs, persistence backends, and
+  webhook registration/signed delivery. It depends on the engine; the engine
+  never depends on it.
+- `observatory-api` owns HTTP concerns, request DTOs, routing, metrics, and
+  OpenAPI. It contains no analysis logic.
+- `observatory-client` and `sdks/typescript` are transport clients for the REST
+  API; they do not depend on the server crates (see [sdk.md](sdk.md)).
 - The router is transport-agnostic (`Api::handle` takes a parsed request and
   returns a response), so it is fully testable without sockets.
+- Webhook delivery uses an injectable `WebhookTransport`; the built-in
+  `HttpTransport` is loopback-HTTP oriented and HTTPS delivery requires a
+  TLS-capable implementation (see [webhooks.md](webhooks.md)).
 
 ## Platform security model
 
@@ -178,7 +202,12 @@ Contract-intelligence engine (wasm/spec/interface/diff/compat/...)
 - **Rate limiting.** Fixed-window, per key or client, with standard headers.
 - **Errors.** Stable machine-readable codes; internal messages are mapped to
   statuses without leaking stack details.
-
-SSRF is mitigated structurally: this build performs no server-initiated HTTP
-requests, so user input cannot drive one. The live RPC transport (#13) must add
-SSRF protections before it lands.
+- **Outbound HTTP.** Server-initiated requests exist only in explicit paths.
+  The live RPC transport (`observatory-rpc` `live` feature) validates every
+  endpoint and applies `SsrfPolicy` before each connection, never follows
+  redirects, and ignores environment proxies. Webhook registration requires
+  `https` URLs without embedded credentials; the built-in webhook transport
+  sends plaintext only to loopback receivers unless `allow_insecure_http` is
+  explicitly set, and HTTPS delivery requires a TLS-capable transport. The
+  residual DNS-rebinding window is documented in
+  [deployment.md](deployment.md#address-policy-ssrf).
