@@ -373,6 +373,7 @@ export class ObservatoryClient {
       throw new AbortError();
     }
 
+    const callerSignal = options?.signal;
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -380,7 +381,7 @@ export class ObservatoryClient {
       controller.abort();
     }, this.#timeoutMs);
     const forwardAbort = () => controller.abort();
-    options?.signal?.addEventListener("abort", forwardAbort, { once: true });
+    callerSignal?.addEventListener("abort", forwardAbort, { once: true });
 
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.#apiKey !== undefined) {
@@ -391,6 +392,7 @@ export class ObservatoryClient {
     }
 
     let response: Response;
+    let text: string;
     try {
       response = await this.#fetch(`${this.#baseUrl}${path}`, {
         method,
@@ -398,8 +400,9 @@ export class ObservatoryClient {
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
       });
+      text = await response.text();
     } catch (error) {
-      if (options?.signal?.aborted) {
+      if (callerSignal?.aborted) {
         throw new AbortError();
       }
       if (timedOut) {
@@ -410,10 +413,9 @@ export class ObservatoryClient {
       );
     } finally {
       clearTimeout(timer);
-      options?.signal?.removeEventListener("abort", forwardAbort);
+      callerSignal?.removeEventListener("abort", forwardAbort);
     }
 
-    const text = await response.text();
     if (!response.ok) {
       throw apiError(response.status, text);
     }

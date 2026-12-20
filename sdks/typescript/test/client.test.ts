@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import test, { type TestContext } from "node:test";
 
@@ -189,6 +189,119 @@ test("honours a caller abort signal", async (t) => {
     assert.ok(error instanceof AbortError);
     return true;
   });
+});
+
+test("rejects a pre-aborted signal without calling fetch", async () => {
+  let calls = 0;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async () => {
+      calls += 1;
+      return new Response(envelope("health", { status: "ok" }));
+    }) as typeof fetch,
+  });
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    client.health({ signal: controller.signal }),
+    (error: unknown) => error instanceof AbortError,
+  );
+  assert.equal(calls, 0);
+});
+
+test("mid-flight abort cancels fetch, rejects AbortError, and removes listeners", async () => {
+  const controller = new AbortController();
+  let fetchSignal: AbortSignal | undefined;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    timeoutMs: 5_000,
+    fetch: ((_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    }) as typeof fetch,
+  });
+
+  const pending = client.health({ signal: controller.signal });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 1);
+  controller.abort();
+  assert.equal(fetchSignal?.aborted, true);
+
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof AbortError);
+    assert.ok(!(error instanceof TimeoutError));
+    return true;
+  });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("timeout still rejects TimeoutError and removes caller listeners", async () => {
+  const controller = new AbortController();
+  let fetchSignal: AbortSignal | undefined;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    timeoutMs: 5,
+    fetch: ((_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    }) as typeof fetch,
+  });
+
+  await assert.rejects(client.health({ signal: controller.signal }), (error: unknown) => {
+    assert.ok(error instanceof TimeoutError);
+    assert.ok(!(error instanceof AbortError));
+    return true;
+  });
+  assert.equal(fetchSignal?.aborted, true);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("aborting while reading the response body rejects AbortError", async () => {
+  const controller = new AbortController();
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    timeoutMs: 5_000,
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      return {
+        ok: true,
+        status: 200,
+        text: () => {
+          if (signal?.aborted) {
+            return Promise.reject(new DOMException("aborted", "AbortError"));
+          }
+          return new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        },
+      } as Response;
+    }) as typeof fetch,
+  });
+
+  const pending = client.health({ signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof AbortError);
+    assert.ok(!(error instanceof TimeoutError));
+    return true;
+  });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
 
 test("rejects a malformed envelope", async (t) => {

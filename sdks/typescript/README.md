@@ -72,8 +72,13 @@ List methods accept `{ limit, cursor }` and return a `Page<T>` with `items`,
 does not log request or response bodies.
 
 - **Authentication**: `apiKey` is sent as `X-API-Key`. The key is never logged.
-- **Timeouts**: `timeoutMs` defaults to 30 seconds. A timed-out request rejects
-  with `TimeoutError`; a caller abort rejects with `AbortError`.
+- **Timeouts and cancellation**: `timeoutMs` defaults to 30 seconds. A
+  timed-out request rejects with `TimeoutError`; a caller abort (an
+  `AbortSignal` passed as `{ signal }`) rejects with `AbortError`. A signal
+  that is already aborted rejects before any request is sent, aborting during
+  the fetch or response body cancels it, and the client removes its abort
+  listener and clears the timeout timer when the request settles. The client
+  does not alter the signal's own reason.
 - **Errors**: `ApiError` carries `status` and a typed `code` (`unauthorized`,
   `forbidden`, `rate_limited`, `wasm`, `rpc`, and so on). Transport, decode, and
   configuration failures use their own classes, all extending
