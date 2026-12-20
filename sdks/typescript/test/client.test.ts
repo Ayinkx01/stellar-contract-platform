@@ -10,6 +10,7 @@ import {
   DecodeError,
   ObservatoryClient,
   TimeoutError,
+  TransportError,
 } from "../src/index.ts";
 
 type Handler = (
@@ -552,6 +553,376 @@ test("covers events, jobs, keys, webhooks, and audit endpoints", async (t) => {
   assert.equal(mock.requests.length, 14);
 });
 
+test("sends caller idempotency keys on mutating requests only", async () => {
+  const seen: Array<{ header: string | null; method: string }> = [];
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      seen.push({
+        header: headers.get("Idempotency-Key"),
+        method: init?.method ?? "GET",
+      });
+      const url = String(input);
+      if (url.endsWith("/api/v1/keys")) {
+        return new Response(
+          envelope("api_key", {
+            id: "key-1",
+            role: "developer",
+            scopes: null,
+            label: "ci",
+            revoked: false,
+            plaintext: "sco_id_secret",
+            note: "shown once",
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(envelope("health", { status: "ok" }));
+    }) as typeof fetch,
+  });
+
+  await client.health();
+  await client.createKey({ role: "developer", label: "ci" }, {
+    idempotencyKey: "caller-key-1",
+  });
+  assert.deepEqual(seen, [
+    { header: null, method: "GET" },
+    { header: "caller-key-1", method: "POST" },
+  ]);
+
+  await assert.rejects(
+    client.health({ idempotencyKey: "not-allowed-on-get" }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  await assert.rejects(
+    client.createKey({ role: "developer", label: "ci" }, { idempotencyKey: "" }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  await assert.rejects(
+    client.createKey({ role: "developer", label: "ci" }, {
+      idempotencyKey: "x".repeat(256),
+    }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  assert.equal(seen.length, 2);
+});
+
+test("generates distinct idempotency keys per logical request when requested", async () => {
+  const keys: Array<string | null> = [];
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+      return new Response(
+        envelope("job_cancelled", { id: "job-1", cancelled: true }),
+      );
+    }) as typeof fetch,
+  });
+
+  await client.cancelJob("job-1", { generateIdempotencyKey: true });
+  await client.cancelJob("job-1", { generateIdempotencyKey: true });
+  await client.cancelJob("job-1");
+  assert.equal(keys.length, 3);
+  assert.ok(keys[0] && keys[0].length > 0);
+  assert.ok(keys[1] && keys[1].length > 0);
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(keys[2], null);
+});
+
+test("defaults to a single attempt for retryable failures", async () => {
+  let calls = 0;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({ code: "rate_limited", message: "slow down" }),
+        { status: 429 },
+      );
+    }) as typeof fetch,
+  });
+
+  await assert.rejects(client.health(), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.status, 429);
+    return true;
+  });
+  assert.equal(calls, 1);
+
+  let networkCalls = 0;
+  const networkClient = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async () => {
+      networkCalls += 1;
+      throw new TypeError("connection refused");
+    }) as typeof fetch,
+  });
+  await assert.rejects(networkClient.createJob({ kind: "analysis" }), (error: unknown) => {
+    assert.ok(error instanceof TransportError);
+    return true;
+  });
+  assert.equal(networkCalls, 1);
+});
+
+test("retries 429, 5xx, and network failures with bounded delays and reuses the key", async () => {
+  const delays: number[] = [];
+  const idempotencyHeaders: Array<string | null> = [];
+  const responses = [
+    () =>
+      new Response(JSON.stringify({ code: "rate_limited", message: "slow" }), {
+        status: 429,
+        headers: { "retry-after": "1" },
+      }),
+    () => {
+      throw new TypeError("socket reset");
+    },
+    () =>
+      new Response(
+        envelope("job", {
+          id: "job-1",
+          kind: "analysis",
+          state: "queued",
+          attempts: 0,
+          max_attempts: 1,
+          idempotency_key: "caller-key",
+          created_at: 1,
+          started_at: null,
+          finished_at: null,
+          error: null,
+          result: null,
+        }),
+        { status: 201 },
+      ),
+  ];
+  let calls = 0;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      idempotencyHeaders.push(new Headers(init?.headers).get("Idempotency-Key"));
+      const next = responses[calls];
+      calls += 1;
+      if (!next) {
+        throw new Error("unexpected attempt");
+      }
+      return next();
+    }) as typeof fetch,
+  });
+
+  const job = await client.createJob(
+    { kind: "analysis" },
+    {
+      idempotencyKey: "caller-key",
+      retry: {
+        maxAttempts: 4,
+        baseDelayMs: 100,
+        maxDelayMs: 150,
+        maxRetryAfterMs: 2_000,
+        sleep: async (delayMs: number) => {
+          delays.push(delayMs);
+        },
+      },
+    },
+  );
+  assert.equal(job.id, "job-1");
+  assert.equal(calls, 3);
+  // Retry-After: 1 overrides backoff; the next backoff is 100 * 2^1 = 200
+  // capped at maxDelayMs 150.
+  assert.deepEqual(delays, [1_000, 150]);
+  assert.deepEqual(idempotencyHeaders, [
+    "caller-key",
+    "caller-key",
+    "caller-key",
+  ]);
+});
+
+test("bounds Retry-After and reports the final error after exhaustion", async () => {
+  const delays: number[] = [];
+  let calls = 0;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({ code: "internal", message: "boom" }),
+        { status: 503, headers: { "retry-after": "120" } },
+      );
+    }) as typeof fetch,
+  });
+
+  await assert.rejects(
+    client.health({
+      retry: {
+        maxAttempts: 3,
+        baseDelayMs: 50,
+        maxRetryAfterMs: 5_000,
+        sleep: async (delayMs: number) => {
+          delays.push(delayMs);
+        },
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 503);
+      return true;
+    },
+  );
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [5_000, 5_000]);
+
+  let networkCalls = 0;
+  const networkClient = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    retry: {
+      maxAttempts: 3,
+      baseDelayMs: 10,
+      sleep: async () => {},
+    },
+    fetch: (async () => {
+      networkCalls += 1;
+      throw new TypeError("connection refused");
+    }) as typeof fetch,
+  });
+  await assert.rejects(networkClient.health(), (error: unknown) => {
+    assert.ok(error instanceof TransportError);
+    return true;
+  });
+  assert.equal(networkCalls, 3);
+
+  // Per-request retry: false overrides a client-level retry default.
+  let singleCalls = 0;
+  const singleClient = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    retry: true,
+    fetch: (async () => {
+      singleCalls += 1;
+      return new Response(
+        JSON.stringify({ code: "internal", message: "boom" }),
+        { status: 500 },
+      );
+    }) as typeof fetch,
+  });
+  await assert.rejects(singleClient.health({ retry: false }), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    return true;
+  });
+  assert.equal(singleCalls, 1);
+});
+
+test("does not retry non-retryable statuses or times out per attempt", async () => {
+  let badRequestCalls = 0;
+  const badRequestClient = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    retry: { maxAttempts: 3, sleep: async () => {} },
+    fetch: (async () => {
+      badRequestCalls += 1;
+      return new Response(
+        JSON.stringify({ code: "bad_request", message: "no" }),
+        { status: 400 },
+      );
+    }) as typeof fetch,
+  });
+  await assert.rejects(badRequestClient.health(), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.status, 400);
+    return true;
+  });
+  assert.equal(badRequestCalls, 1);
+
+  let timeoutCalls = 0;
+  const timeoutClient = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    timeoutMs: 5,
+    retry: { maxAttempts: 2, baseDelayMs: 1, sleep: async () => {} },
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      timeoutCalls += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    }) as typeof fetch,
+  });
+  await assert.rejects(timeoutClient.health(), (error: unknown) => {
+    assert.ok(error instanceof TimeoutError);
+    return true;
+  });
+  assert.equal(timeoutCalls, 2);
+});
+
+test("aborting during a retry delay stops retries and cleans up listeners", async () => {
+  let calls = 0;
+  let sleeping = false;
+  const controller = new AbortController();
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    fetch: (async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({ code: "internal", message: "boom" }),
+        { status: 500 },
+      );
+    }) as typeof fetch,
+  });
+
+  const pending = client.health({
+    signal: controller.signal,
+    retry: {
+      maxAttempts: 3,
+      baseDelayMs: 10,
+      sleep: () => {
+        sleeping = true;
+        return new Promise<void>(() => {});
+      },
+    },
+  });
+  while (!sleeping) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  controller.abort();
+
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof AbortError);
+    assert.ok(!(error instanceof TimeoutError));
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("aborting mid-flight with retries enabled rejects with AbortError", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const client = new ObservatoryClient({
+    baseUrl: "http://127.0.0.1:1",
+    retry: { maxAttempts: 3, sleep: async () => {} },
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    }) as typeof fetch,
+  });
+
+  const pending = client.createKey(
+    { role: "developer", label: "ci" },
+    { signal: controller.signal, generateIdempotencyKey: true, retry: true },
+  );
+  controller.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof AbortError);
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
 test("errors do not include request secrets", async (t) => {
   const mock = await startMock(t, (_request, _body, response) => {
     sendJson(
@@ -591,6 +962,30 @@ test("rejects invalid configuration", () => {
   );
   assert.throws(
     () => new ObservatoryClient({ baseUrl: "http://127.0.0.1", timeoutMs: 0 }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  assert.throws(
+    () =>
+      new ObservatoryClient({
+        baseUrl: "http://127.0.0.1",
+        retry: { maxAttempts: 0 },
+      }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  assert.throws(
+    () =>
+      new ObservatoryClient({
+        baseUrl: "http://127.0.0.1",
+        retry: { maxAttempts: 11 },
+      }),
+    (error: unknown) => error instanceof ConfigError,
+  );
+  assert.throws(
+    () =>
+      new ObservatoryClient({
+        baseUrl: "http://127.0.0.1",
+        retry: { baseDelayMs: -1 },
+      }),
     (error: unknown) => error instanceof ConfigError,
   );
 });

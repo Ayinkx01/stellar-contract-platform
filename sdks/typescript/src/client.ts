@@ -53,8 +53,30 @@ import type {
 /** Default per-request timeout in milliseconds. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** Default retry policy values used when retry is enabled without overrides. */
+export const DEFAULT_RETRY_MAX_ATTEMPTS = 3;
+export const DEFAULT_RETRY_BASE_DELAY_MS = 200;
+export const DEFAULT_RETRY_MAX_DELAY_MS = 2_000;
+export const DEFAULT_RETRY_MAX_AFTER_MS = 30_000;
+
+/** Upper bound on configured retry attempts, including the first. */
+export const MAX_RETRY_ATTEMPTS = 10;
+
 /** Compatibility policy accepted by the compatibility endpoint. */
 export type Policy = "strict" | "lenient";
+
+export interface RetryOptions {
+  /** Total attempts including the first; 1-10, defaults to 3. */
+  maxAttempts?: number;
+  /** Base delay in milliseconds before the first retry; defaults to 200. */
+  baseDelayMs?: number;
+  /** Cap on exponential backoff delays in milliseconds; defaults to 2000. */
+  maxDelayMs?: number;
+  /** Cap on `Retry-After` delays in milliseconds; defaults to 30000. */
+  maxRetryAfterMs?: number;
+  /** Override the delay function (useful for tests). */
+  sleep?: (delayMs: number) => Promise<void>;
+}
 
 export interface ClientOptions {
   /** Base URL of the API, for example `http://127.0.0.1:8080`. */
@@ -65,11 +87,36 @@ export interface ClientOptions {
   timeoutMs?: number;
   /** Override `fetch` (useful for tests and non-standard runtimes). */
   fetch?: typeof fetch;
+  /** Default retry policy; defaults to a single attempt. */
+  retry?: boolean | RetryOptions;
 }
 
 export interface RequestOptions {
   /** Cancel the request. Aborting rejects with {@link AbortError}. */
   signal?: AbortSignal;
+  /**
+   * `Idempotency-Key` sent on mutating requests (POST, PATCH, DELETE).
+   * Must be 1-255 UTF-8 bytes and is reused across retries of one request.
+   */
+  idempotencyKey?: string;
+  /**
+   * Generate a fresh `Idempotency-Key` for this mutating request when none is
+   * supplied. Ignored when `idempotencyKey` is provided. Defaults to false.
+   */
+  generateIdempotencyKey?: boolean;
+  /**
+   * Retry 429/5xx responses and network failures for this request. Overrides
+   * the client default. Defaults to a single attempt.
+   */
+  retry?: boolean | RetryOptions;
+}
+
+interface NormalizedRetryOptions {
+  maxAttempts: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  maxRetryAfterMs: number;
+  sleep: (delayMs: number) => Promise<void>;
 }
 
 export class ObservatoryClient {
@@ -77,6 +124,7 @@ export class ObservatoryClient {
   readonly #apiKey?: string;
   readonly #timeoutMs: number;
   readonly #fetch: typeof fetch;
+  readonly #retry: NormalizedRetryOptions | undefined;
 
   constructor(options: ClientOptions) {
     const baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -87,6 +135,7 @@ export class ObservatoryClient {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new ConfigError("timeoutMs must be greater than zero");
     }
+    this.#retry = resolveRetryOptions(options.retry);
     this.#baseUrl = baseUrl;
     this.#apiKey = options.apiKey;
     this.#timeoutMs = timeoutMs;
@@ -369,19 +418,34 @@ export class ObservatoryClient {
     body: unknown,
     options?: RequestOptions,
   ): Promise<T> {
-    if (options?.signal?.aborted) {
+    const callerSignal = options?.signal;
+    if (callerSignal?.aborted) {
       throw new AbortError();
     }
 
-    const callerSignal = options?.signal;
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, this.#timeoutMs);
-    const forwardAbort = () => controller.abort();
-    callerSignal?.addEventListener("abort", forwardAbort, { once: true });
+    const isMutating = method !== "GET";
+    let idempotencyKey: string | undefined;
+    if (isMutating) {
+      if (options?.idempotencyKey !== undefined) {
+        validateIdempotencyKey(options.idempotencyKey);
+        idempotencyKey = options.idempotencyKey;
+      } else if (options?.generateIdempotencyKey) {
+        idempotencyKey = generateIdempotencyKey();
+      }
+    } else if (
+      options?.idempotencyKey !== undefined ||
+      options?.generateIdempotencyKey
+    ) {
+      throw new ConfigError(
+        "idempotency keys are only supported on mutating requests",
+      );
+    }
+
+    const retry =
+      options?.retry !== undefined
+        ? resolveRetryOptions(options.retry)
+        : this.#retry;
+    const maxAttempts = retry?.maxAttempts ?? 1;
 
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.#apiKey !== undefined) {
@@ -390,17 +454,82 @@ export class ObservatoryClient {
     if (body !== undefined) {
       headers["content-type"] = "application/json";
     }
+    if (idempotencyKey !== undefined) {
+      headers["Idempotency-Key"] = idempotencyKey;
+    }
 
-    let response: Response;
-    let text: string;
+    for (let attempt = 1; ; attempt += 1) {
+      if (callerSignal?.aborted) {
+        throw new AbortError();
+      }
+      let response: Response;
+      let text: string;
+      try {
+        ({ response, text } = await this.#attempt(
+          method,
+          path,
+          headers,
+          body,
+          callerSignal,
+        ));
+      } catch (error) {
+        if (
+          retry === undefined ||
+          attempt >= maxAttempts ||
+          callerSignal?.aborted ||
+          !isRetryableError(error)
+        ) {
+          throw error;
+        }
+        const delayMs = retryDelayMs(retry, attempt, undefined);
+        await sleepWithSignal(delayMs, callerSignal, retry.sleep);
+        continue;
+      }
+
+      if (!response.ok) {
+        if (
+          retry !== undefined &&
+          attempt < maxAttempts &&
+          isRetryableStatus(response.status)
+        ) {
+          const retryAfterMs = parseRetryAfter(
+            response.headers.get("retry-after"),
+          );
+          const delayMs = retryDelayMs(retry, attempt, retryAfterMs);
+          await sleepWithSignal(delayMs, callerSignal, retry.sleep);
+          continue;
+        }
+        throw apiError(response.status, text);
+      }
+
+      return decodeEnvelope<T>(kind, text);
+    }
+  }
+
+  async #attempt(
+    method: string,
+    path: string,
+    headers: Record<string, string>,
+    body: unknown,
+    callerSignal: AbortSignal | undefined,
+  ): Promise<{ response: Response; text: string }> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.#timeoutMs);
+    const forwardAbort = () => controller.abort();
+    callerSignal?.addEventListener("abort", forwardAbort, { once: true });
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, {
+      const response = await this.#fetch(`${this.#baseUrl}${path}`, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
       });
-      text = await response.text();
+      const text = await response.text();
+      return { response, text };
     } catch (error) {
       if (callerSignal?.aborted) {
         throw new AbortError();
@@ -415,27 +544,173 @@ export class ObservatoryClient {
       clearTimeout(timer);
       callerSignal?.removeEventListener("abort", forwardAbort);
     }
-
-    if (!response.ok) {
-      throw apiError(response.status, text);
-    }
-
-    let envelope: Report<T>;
-    try {
-      envelope = JSON.parse(text) as Report<T>;
-    } catch (error) {
-      throw new DecodeError(
-        `invalid JSON response: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    if (envelope === null || typeof envelope !== "object") {
-      throw new DecodeError("response was not a report envelope");
-    }
-    if (envelope.kind !== kind) {
-      throw new DecodeError(`expected kind \`${kind}\`, got \`${envelope.kind}\``);
-    }
-    return envelope.data;
   }
+}
+
+function decodeEnvelope<T>(kind: string, text: string): T {
+  let envelope: Report<T>;
+  try {
+    envelope = JSON.parse(text) as Report<T>;
+  } catch (error) {
+    throw new DecodeError(
+      `invalid JSON response: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (envelope === null || typeof envelope !== "object") {
+    throw new DecodeError("response was not a report envelope");
+  }
+  if (envelope.kind !== kind) {
+    throw new DecodeError(`expected kind \`${kind}\`, got \`${envelope.kind}\``);
+  }
+  return envelope.data;
+}
+
+function resolveRetryOptions(
+  value: boolean | RetryOptions | undefined,
+): NormalizedRetryOptions | undefined {
+  if (value === undefined || value === false) {
+    return undefined;
+  }
+  const options: RetryOptions = value === true ? {} : value;
+  const maxAttempts = options.maxAttempts ?? DEFAULT_RETRY_MAX_ATTEMPTS;
+  if (
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < 1 ||
+    maxAttempts > MAX_RETRY_ATTEMPTS
+  ) {
+    throw new ConfigError(
+      `retry.maxAttempts must be an integer between 1 and ${MAX_RETRY_ATTEMPTS}`,
+    );
+  }
+  const baseDelayMs = nonNegativeDelay(
+    "retry.baseDelayMs",
+    options.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+  );
+  const maxDelayMs = nonNegativeDelay(
+    "retry.maxDelayMs",
+    options.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS,
+  );
+  const maxRetryAfterMs = nonNegativeDelay(
+    "retry.maxRetryAfterMs",
+    options.maxRetryAfterMs ?? DEFAULT_RETRY_MAX_AFTER_MS,
+  );
+  const sleep = options.sleep ?? defaultSleep;
+  if (typeof sleep !== "function") {
+    throw new ConfigError("retry.sleep must be a function");
+  }
+  return { maxAttempts, baseDelayMs, maxDelayMs, maxRetryAfterMs, sleep };
+}
+
+function nonNegativeDelay(name: string, value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new ConfigError(`${name} must be a non-negative finite number`);
+  }
+  return value;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function isRetryableError(error: unknown): boolean {
+  return error instanceof TransportError || error instanceof TimeoutError;
+}
+
+function retryDelayMs(
+  retry: NormalizedRetryOptions,
+  attempt: number,
+  retryAfterMs: number | undefined,
+): number {
+  if (retryAfterMs !== undefined) {
+    return Math.min(Math.max(0, retryAfterMs), retry.maxRetryAfterMs);
+  }
+  const backoff =
+    retry.baseDelayMs * 2 ** Math.min(attempt - 1, MAX_RETRY_ATTEMPTS);
+  return Math.min(backoff, retry.maxDelayMs);
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+  }
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) {
+    return undefined;
+  }
+  return Math.max(0, date - Date.now());
+}
+
+function defaultSleep(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+async function sleepWithSignal(
+  delayMs: number,
+  signal: AbortSignal | undefined,
+  sleep: (delayMs: number) => Promise<void>,
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new AbortError();
+  }
+  if (delayMs > 0) {
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        sleep(delayMs),
+        new Promise<never>((_resolve, reject) => {
+          if (signal === undefined) {
+            return;
+          }
+          onAbort = () => reject(new AbortError());
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort !== undefined) {
+        signal?.removeEventListener("abort", onAbort);
+      }
+    }
+  }
+  if (signal?.aborted) {
+    throw new AbortError();
+  }
+}
+
+function validateIdempotencyKey(key: string): void {
+  if (typeof key !== "string") {
+    throw new ConfigError("idempotencyKey must be a string");
+  }
+  const length = new TextEncoder().encode(key).length;
+  if (length < 1 || length > 255) {
+    throw new ConfigError("idempotencyKey must be 1-255 bytes");
+  }
+}
+
+function generateIdempotencyKey(): string {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === "function") {
+    return cryptoApi.randomUUID();
+  }
+  if (typeof cryptoApi?.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoApi.getRandomValues(bytes);
+    let hex = "";
+    for (const byte of bytes) {
+      hex += byte.toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+  throw new ConfigError(
+    "no platform crypto is available to generate an idempotency key",
+  );
 }
 
 function queryString(

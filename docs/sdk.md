@@ -79,6 +79,9 @@ console.log(report.wasm.artifact_sha256);
 
 It exposes the same methods as the Rust client. Timeouts reject with
 `TimeoutError`, caller aborts with `AbortError`, and API failures with a typed
-`ApiError` carrying the stable `code`. Models mirror `docs/schemas/` and the
-OpenAPI document. Run the tests with `node --test` from `sdks/typescript`; see
-`sdks/typescript/README.md`.
+`ApiError` carrying the stable `code`. Mutating requests accept a caller
+`idempotencyKey` (sent as `Idempotency-Key`) or `generateIdempotencyKey: true`,
+and opt-in `retry` handles `429`/`5xx`, transport failures, and bounded
+`Retry-After` with the same idempotency key reused across attempts. Models
+mirror `docs/schemas/` and the OpenAPI document. Run the tests with
+`node --test` from `sdks/typescript`; see `sdks/typescript/README.md`.

@@ -71,6 +71,53 @@ List methods accept `{ limit, cursor }` and return a `Page<T>` with `items`,
 `secret`; list, get, and update responses never include them, and the client
 does not log request or response bodies.
 
+## Idempotency and retries
+
+Both are opt-in per request through the request options; clients start with a
+single attempt per call.
+
+```ts
+// Caller-supplied key: sent as `Idempotency-Key` and reused on every retry of
+// this logical request.
+await client.createJob(
+  { kind: "analysis" },
+  { idempotencyKey: "job-2026-01-01", retry: true },
+);
+
+// Generate a fresh key with platform crypto (`crypto.randomUUID()`).
+await client.createWebhook(
+  { url: "https://example.com/hook", events: ["analysis_completed"] },
+  { generateIdempotencyKey: true, retry: { maxAttempts: 4, baseDelayMs: 100 } },
+);
+```
+
+- **Idempotency keys** apply to mutating requests (`POST`, `PATCH`, `DELETE`).
+  Pass `idempotencyKey` (1-255 UTF-8 bytes) or
+  `generateIdempotencyKey: true`; a generated key is created once per call and
+  reused across retries. Supplying a key on a `GET` request is a
+  `ConfigError`. See [the API idempotency rules](../../docs/API.md#idempotency):
+  keys are scoped to the caller, cache only successful responses for 300
+  seconds, and a changed request with the same key returns `409`.
+- **Retries** are disabled by default. Enable with `retry: true` (or a
+  `RetryOptions` object) on a request or as a client default (`new
+  ObservatoryClient({ ..., retry })`); a per-request `retry: false` disables a
+  client default.
+- `429` and `5xx` responses and transport failures (including per-attempt
+  timeouts) are retried up to `maxAttempts` (default `3`, bounded to `1..=10`).
+  Delays use exponential backoff from `baseDelayMs` (default `200`) capped at
+  `maxDelayMs` (default `2000`). A `Retry-After` header on a retryable response
+  overrides the backoff delay and is capped at `maxRetryAfterMs` (default
+  `30000`). Other `4xx` responses and decode errors are not retried.
+- **Safe retrying**: `GET` methods are safe to retry. Mutating methods
+  (`POST`, `PATCH`, `DELETE`) can create or change state, so for those supply an
+  idempotency key (or `generateIdempotencyKey`) before enabling retry; enabling
+  retry on a mutating call without a key is an explicit acceptance of possible
+  duplicate work. The client reuses the same key across all attempts.
+- Retries stop immediately when the caller aborts (`AbortError`) or when
+  attempts are exhausted; after exhaustion the final `ApiError`,
+  `TransportError`, or `TimeoutError` is propagated unchanged. Tests can inject
+  `retry.sleep` to observe delays without real waits.
+
 - **Authentication**: `apiKey` is sent as `X-API-Key`. The key is never logged.
 - **Timeouts and cancellation**: `timeoutMs` defaults to 30 seconds. A
   timed-out request rejects with `TimeoutError`; a caller abort (an
@@ -94,9 +141,10 @@ cd sdks/typescript
 node --test
 ```
 
-The tests start a loopback `node:http` mock, so they need no network access and
-no real API instance. They cover probes, API-key auth, typed error mapping,
-timeouts, caller aborts, and malformed responses.
+The tests use a loopback `node:http` mock and stubbed `fetch`, so they need no
+network access and no real API instance. They cover probes, API-key auth, typed
+error mapping, timeouts, caller aborts, idempotency keys, retries with injected
+delays, and malformed responses.
 
 ## Example
 
