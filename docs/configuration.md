@@ -1,7 +1,8 @@
 # Configuration
 
-Projects can declare defaults in a configuration file. Flags always win over the
-file, and the file wins over built-in defaults.
+Projects can declare defaults in a configuration file. Flags always win over
+environment overrides, the environment wins over the file, and the file wins
+over built-in defaults.
 
 ## Discovery and selection
 
@@ -24,6 +25,45 @@ keyed by network name (`public`, `testnet`, or `futurenet`), and select one with
 `--profile <NAME>` or the top-level `profile` field. The flag wins over the
 field. Profiles are validated while the file is parsed: a key that is not a
 known network, an unknown `policy`, or an invalid `endpoint` is an error.
+
+## Environment overrides
+
+A small fixed set of `OBSERVATORY_*` variables can override file values without
+generating a config file. Only the variables listed here are read; other
+`OBSERVATORY_*` names are ignored and never included in error output.
+
+| Variable | Overrides | Accepted format |
+| -------- | --------- | --------------- |
+| `OBSERVATORY_PROFILE` | Profile selected when `--profile` is omitted (outranks the top-level `profile` field). | Network name (`public`, `testnet`, `futurenet`) naming a configured profile. |
+| `OBSERVATORY_NETWORK` | `project.network`. | `public`, `testnet`, or `futurenet`. |
+| `OBSERVATORY_RPC_ENDPOINT` | `rpc.endpoint`, including any profile endpoint override. | Valid `https` endpoint; loopback `http` is allowed. |
+| `OBSERVATORY_RPC_CONNECT_TIMEOUT_SECS` | `rpc.connect_timeout_secs`. | Positive integer seconds. |
+| `OBSERVATORY_RPC_READ_TIMEOUT_SECS` | `rpc.read_timeout_secs`. | Positive integer seconds. |
+| `OBSERVATORY_API_REQUIRE_AUTH` | `api.require_auth`. | `true` or `false` (case-insensitive). |
+| `OBSERVATORY_API_RATE_LIMIT` | `api.rate_limit.limit`. | Positive integer requests per window. |
+| `OBSERVATORY_API_RATE_WINDOW_SECS` | `api.rate_limit.window_secs`. | Positive integer seconds. |
+| `OBSERVATORY_CI_FAIL_ON` | `ci.fail_on`. | Comma-separated `MISMATCH`, `INSUFFICIENT_DATA`, `ERROR`; `MATCH` is rejected. |
+
+```bash
+OBSERVATORY_PROFILE=testnet \
+OBSERVATORY_RPC_ENDPOINT=https://rpc.example.org \
+OBSERVATORY_API_RATE_LIMIT=60 \
+stellar-contract-platform config show
+```
+
+Invalid values fail before any command runs with an error naming the offending
+variable, for example `invalid OBSERVATORY_RPC_CONNECT_TIMEOUT_SECS: ...`.
+Setting only `OBSERVATORY_API_RATE_LIMIT` or only
+`OBSERVATORY_API_RATE_WINDOW_SECS` keeps the other half of the effective
+`api.rate_limit` unchanged. With no override variables set, behaviour matches the
+file and defaults exactly.
+
+Library consumers resolve the same layering by passing an environment snapshot
+(`BTreeMap<String, String>`) to `ProjectConfig::from_env`,
+`ProjectConfig::from_path_with_env`, `ProjectConfig::discover_with_env`, or
+`ProjectConfig::apply_env_overrides`. Only entry points such as the CLI call
+`process_env_overrides()` to read the process environment, so library helpers
+never read global environment state implicitly.
 
 ## Schema
 
@@ -120,10 +160,11 @@ window_secs = 60
 
 ## Precedence
 
-1. Explicit CLI flags, including `--profile`, (highest)
-2. The selected profile's overrides
-3. `--config` file, or a discovered file
-4. Built-in defaults (lowest)
+1. Explicit CLI flags, including `--profile`, `--rpc-url`, and `--network` (highest)
+2. `OBSERVATORY_*` environment overrides
+3. The selected profile's overrides
+4. `--config` file, or a discovered file
+5. Built-in defaults (lowest)
 
 ## Validation
 
@@ -141,6 +182,8 @@ Everything is validated while the file is parsed, before any command runs.
 - A `ci.fail_on` status other than `MISMATCH`, `INSUFFICIENT_DATA`, or `ERROR`
   is an error; `MATCH` is rejected.
 - An unsupported file extension is an unsupported-feature error (exit code `5`).
+- An environment override with an unknown or malformed value is an error naming
+  the variable (see [Environment overrides](#environment-overrides)).
 
 `analysis.compatibility.policy` accepts only the `strict` and `lenient` presets.
 For individual rule settings, pass a separate policy document to
@@ -148,6 +191,5 @@ For individual rule settings, pass a separate policy document to
 
 ## Not included
 
-Live environment-variable overrides are not implemented yet; `rpc.endpoint` is
-recorded and validated but the shipped verify/deployment commands still read
-deployed state only through RPC fixtures.
+`rpc.endpoint` is recorded and validated; the shipped verify/deployment commands
+still read deployed state only through RPC fixtures.

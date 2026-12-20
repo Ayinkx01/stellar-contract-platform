@@ -22,6 +22,81 @@ pub const DISCOVERY_NAMES: &[&str] = &[
     "observatory.json",
 ];
 
+/// Environment override selecting the default profile when `--profile` is absent.
+pub const ENV_PROFILE: &str = "OBSERVATORY_PROFILE";
+/// Environment override for `project.network`.
+pub const ENV_NETWORK: &str = "OBSERVATORY_NETWORK";
+/// Environment override for `rpc.endpoint`.
+pub const ENV_RPC_ENDPOINT: &str = "OBSERVATORY_RPC_ENDPOINT";
+/// Environment override for `rpc.connect_timeout_secs`.
+pub const ENV_RPC_CONNECT_TIMEOUT_SECS: &str = "OBSERVATORY_RPC_CONNECT_TIMEOUT_SECS";
+/// Environment override for `rpc.read_timeout_secs`.
+pub const ENV_RPC_READ_TIMEOUT_SECS: &str = "OBSERVATORY_RPC_READ_TIMEOUT_SECS";
+/// Environment override for `api.require_auth`.
+pub const ENV_API_REQUIRE_AUTH: &str = "OBSERVATORY_API_REQUIRE_AUTH";
+/// Environment override for `api.rate_limit.limit`.
+pub const ENV_API_RATE_LIMIT: &str = "OBSERVATORY_API_RATE_LIMIT";
+/// Environment override for `api.rate_limit.window_secs`.
+pub const ENV_API_RATE_WINDOW_SECS: &str = "OBSERVATORY_API_RATE_WINDOW_SECS";
+/// Environment override for `ci.fail_on`.
+pub const ENV_CI_FAIL_ON: &str = "OBSERVATORY_CI_FAIL_ON";
+
+/// The documented environment overrides, in documentation order.
+pub const ENV_OVERRIDE_NAMES: &[&str] = &[
+    ENV_PROFILE,
+    ENV_NETWORK,
+    ENV_RPC_ENDPOINT,
+    ENV_RPC_CONNECT_TIMEOUT_SECS,
+    ENV_RPC_READ_TIMEOUT_SECS,
+    ENV_API_REQUIRE_AUTH,
+    ENV_API_RATE_LIMIT,
+    ENV_API_RATE_WINDOW_SECS,
+    ENV_CI_FAIL_ON,
+];
+
+/// Read the documented `OBSERVATORY_*` overrides from the process environment.
+///
+/// This is a thin adapter intended for entry points only. Library helpers take
+/// the returned snapshot explicitly so they never read global state.
+#[must_use]
+pub fn process_env_overrides() -> BTreeMap<String, String> {
+    ENV_OVERRIDE_NAMES
+        .iter()
+        .filter_map(|name| {
+            std::env::var_os(name)
+                .map(|value| ((*name).to_string(), value.to_string_lossy().into_owned()))
+        })
+        .collect()
+}
+
+fn parse_env_bool(name: &str, value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ObservatoryError::invalid(format!(
+            "invalid value for {name}: expected `true` or `false`"
+        ))),
+    }
+}
+
+fn parse_env_u64(name: &str, value: &str) -> Result<u64> {
+    value.trim().parse::<u64>().map_err(|_| {
+        ObservatoryError::invalid(format!(
+            "invalid value for {name}: expected a non-negative integer"
+        ))
+    })
+}
+
+fn parse_env_timeout(name: &str, value: &str) -> Result<u64> {
+    let secs = parse_env_u64(name, value)?;
+    if secs == 0 {
+        return Err(ObservatoryError::invalid(format!(
+            "invalid {name}: timeout must be greater than zero"
+        )));
+    }
+    Ok(secs)
+}
+
 /// A complete project configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -380,6 +455,126 @@ impl ProjectConfig {
             }
         }
         Ok(None)
+    }
+
+    /// Build the built-in defaults layered with an environment snapshot.
+    pub fn from_env(env: &BTreeMap<String, String>) -> Result<Self> {
+        let mut config = Self::default();
+        config.apply_env_overrides(env)?;
+        Ok(config)
+    }
+
+    /// Load a configuration file and layer an environment snapshot over it.
+    pub fn from_path_with_env(path: &Path, env: &BTreeMap<String, String>) -> Result<Self> {
+        let mut config = Self::from_path(path)?;
+        config.apply_env_overrides(env)?;
+        Ok(config)
+    }
+
+    /// Discover a configuration file in `directory` and layer an environment
+    /// snapshot over it.
+    ///
+    /// When no file exists the defaults are layered with `env`, matching the
+    /// CLI's no-config path.
+    pub fn discover_with_env(
+        directory: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(Option<PathBuf>, Self)> {
+        match Self::discover(directory)? {
+            Some((path, mut config)) => {
+                config.apply_env_overrides(env)?;
+                Ok((Some(path), config))
+            }
+            None => Ok((None, Self::from_env(env)?)),
+        }
+    }
+
+    /// Layer documented `OBSERVATORY_*` overrides from an injected snapshot.
+    ///
+    /// Every value is validated and errors name the offending variable without
+    /// echoing unrelated environment content. Empty snapshots leave the
+    /// configuration untouched, and this method never reads the process
+    /// environment itself.
+    pub fn apply_env_overrides(&mut self, env: &BTreeMap<String, String>) -> Result<()> {
+        if let Some(value) = env.get(ENV_NETWORK) {
+            let value = value.trim();
+            value.parse::<Network>().map_err(|error| {
+                ObservatoryError::invalid(format!("invalid {ENV_NETWORK}: {error}"))
+            })?;
+            self.project.network = Some(value.to_string());
+        }
+        if let Some(value) = env.get(ENV_PROFILE) {
+            let value = value.trim();
+            value.parse::<Network>().map_err(|error| {
+                ObservatoryError::invalid(format!("invalid {ENV_PROFILE}: {error}"))
+            })?;
+            self.profile = Some(value.to_string());
+            self.selected_profile(None).map_err(|error| {
+                ObservatoryError::invalid(format!("invalid {ENV_PROFILE}: {error}"))
+            })?;
+        }
+        if let Some(value) = env.get(ENV_RPC_ENDPOINT) {
+            let value = value.trim();
+            observatory_rpc::Endpoint::parse(value).map_err(|error| {
+                ObservatoryError::invalid(format!("invalid {ENV_RPC_ENDPOINT}: {error}"))
+            })?;
+            self.rpc.endpoint = Some(value.to_string());
+            // The environment outranks every endpoint in the config file,
+            // including per-profile overrides.
+            for profile in self.profiles.values_mut() {
+                profile.endpoint = None;
+            }
+        }
+        if let Some(value) = env.get(ENV_RPC_CONNECT_TIMEOUT_SECS) {
+            self.rpc.connect_timeout_secs =
+                Some(parse_env_timeout(ENV_RPC_CONNECT_TIMEOUT_SECS, value)?);
+        }
+        if let Some(value) = env.get(ENV_RPC_READ_TIMEOUT_SECS) {
+            self.rpc.read_timeout_secs = Some(parse_env_timeout(ENV_RPC_READ_TIMEOUT_SECS, value)?);
+        }
+        if let Some(value) = env.get(ENV_API_REQUIRE_AUTH) {
+            self.api.require_auth = parse_env_bool(ENV_API_REQUIRE_AUTH, value)?;
+        }
+        let mut rate_limit = self.rate_limit();
+        let mut rate_limit_changed = false;
+        if let Some(value) = env.get(ENV_API_RATE_LIMIT) {
+            let parsed = parse_env_u64(ENV_API_RATE_LIMIT, value)?;
+            let limit = u32::try_from(parsed).map_err(|_| {
+                ObservatoryError::invalid(format!(
+                    "invalid {ENV_API_RATE_LIMIT}: value is too large"
+                ))
+            })?;
+            if limit == 0 {
+                return Err(ObservatoryError::invalid(format!(
+                    "invalid {ENV_API_RATE_LIMIT}: rate limit must be greater than zero"
+                )));
+            }
+            rate_limit.limit = limit;
+            rate_limit_changed = true;
+        }
+        if let Some(value) = env.get(ENV_API_RATE_WINDOW_SECS) {
+            let window_secs = parse_env_u64(ENV_API_RATE_WINDOW_SECS, value)?;
+            if window_secs == 0 {
+                return Err(ObservatoryError::invalid(format!(
+                    "invalid {ENV_API_RATE_WINDOW_SECS}: window must be greater than zero"
+                )));
+            }
+            rate_limit.window_secs = window_secs;
+            rate_limit_changed = true;
+        }
+        if rate_limit_changed {
+            self.api.rate_limit = Some(RateLimitSection {
+                limit: rate_limit.limit,
+                window_secs: rate_limit.window_secs,
+            });
+        }
+        if let Some(value) = env.get(ENV_CI_FAIL_ON) {
+            self.ci.fail_on = Some(value.trim().to_string());
+            self.ci.failure_statuses().map_err(|error| {
+                ObservatoryError::invalid(format!("invalid {ENV_CI_FAIL_ON}: {error}"))
+            })?;
+        }
+        Ok(())
     }
 
     /// Validate every setting before any analysis runs.
@@ -837,5 +1032,181 @@ mod tests {
             ConfigFormat::Toml
         );
         assert!(ConfigFormat::from_path(Path::new("observatory.txt")).is_err());
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn empty_env_snapshot_leaves_defaults_unchanged() {
+        let defaults = ProjectConfig::default();
+        let from_env = ProjectConfig::from_env(&env(&[])).unwrap();
+        assert_eq!(from_env, defaults);
+        let mut layered = defaults.clone();
+        layered.apply_env_overrides(&env(&[])).unwrap();
+        assert_eq!(layered, defaults);
+        assert_eq!(from_env.resolved(None, None).unwrap().rpc.endpoint, None);
+        assert!(from_env.resolved(None, None).unwrap().api.require_auth);
+    }
+
+    #[test]
+    fn unrelated_environment_entries_are_ignored() {
+        let config = ProjectConfig::from_env(&env(&[("OBSERVATORY_API_KEY", "secret")])).unwrap();
+        assert_eq!(config, ProjectConfig::default());
+    }
+
+    #[test]
+    fn env_overrides_all_documented_fields() {
+        let config = ProjectConfig::from_env(&env(&[
+            (ENV_NETWORK, "public"),
+            (ENV_RPC_ENDPOINT, "https://env.example.org/rpc"),
+            (ENV_RPC_CONNECT_TIMEOUT_SECS, "4"),
+            (ENV_RPC_READ_TIMEOUT_SECS, "9"),
+            (ENV_API_REQUIRE_AUTH, "false"),
+            (ENV_API_RATE_LIMIT, "25"),
+            (ENV_API_RATE_WINDOW_SECS, "30"),
+            (ENV_CI_FAIL_ON, "MISMATCH, ERROR"),
+        ]))
+        .unwrap();
+        assert_eq!(config.network(), Some("public"));
+        assert_eq!(
+            config.rpc_endpoint_for(None).unwrap(),
+            Some("https://env.example.org/rpc")
+        );
+        let timeouts = config.rpc_timeouts().unwrap();
+        assert_eq!(timeouts.connect.as_secs(), 4);
+        assert_eq!(timeouts.read.as_secs(), 9);
+        assert!(!config.api.require_auth);
+        assert_eq!(config.rate_limit().limit, 25);
+        assert_eq!(config.rate_limit().window_secs, 30);
+        assert_eq!(
+            config.ci.failure_statuses().unwrap(),
+            ["ERROR", "MISMATCH"].map(str::to_string).into()
+        );
+    }
+
+    #[test]
+    fn env_rate_limit_only_changes_requested_part() {
+        let config = ProjectConfig::from_env(&env(&[(ENV_API_RATE_LIMIT, "15")])).unwrap();
+        assert_eq!(config.rate_limit().limit, 15);
+        assert_eq!(config.rate_limit().window_secs, 60);
+    }
+
+    #[test]
+    fn env_overrides_file_and_profile_but_cli_profile_flag_wins() {
+        let file = "profile: public\n\
+                    rpc:\n  endpoint: https://base.example.org\n  connect_timeout_secs: 5\n\
+                    api:\n  require_auth: true\n  rate_limit:\n    limit: 10\n    window_secs: 20\n\
+                    ci:\n  fail_on: MISMATCH\n\
+                    profiles:\n  public:\n    endpoint: https://public.example.org\n    policy: strict\n\
+                    \x20\x20testnet:\n    endpoint: https://testnet.example.org\n    policy: lenient\n";
+        let directory =
+            std::env::temp_dir().join(format!("observatory-env-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("observatory.yml");
+        std::fs::write(&path, file).unwrap();
+        let overrides = env(&[
+            (ENV_PROFILE, "testnet"),
+            (ENV_RPC_ENDPOINT, "https://env.example.org"),
+            (ENV_RPC_CONNECT_TIMEOUT_SECS, "8"),
+            (ENV_API_REQUIRE_AUTH, "false"),
+            (ENV_CI_FAIL_ON, "ERROR"),
+        ]);
+        let (loaded_path, config) =
+            ProjectConfig::discover_with_env(&directory, &overrides).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(loaded_path.as_deref(), Some(path.as_path()));
+        // OBSERVATORY_PROFILE selects testnet, and the env endpoint still
+        // outranks the profile's endpoint while its policy still applies.
+        let resolved = config.resolved(None, None).unwrap();
+        assert_eq!(resolved.profile.as_deref(), Some("testnet"));
+        assert_eq!(
+            resolved.rpc.endpoint.as_deref(),
+            Some("https://env.example.org")
+        );
+        assert_eq!(resolved.analysis.compatibility_policy, "lenient");
+        assert_eq!(resolved.rpc.connect_timeout_secs, 8);
+        assert!(!resolved.api.require_auth);
+        assert_eq!(resolved.api.rate_limit.limit, 10);
+        assert_eq!(resolved.api.rate_limit.window_secs, 20);
+        assert_eq!(resolved.ci.fail_on, vec!["ERROR"]);
+
+        // An explicit --profile value outranks OBSERVATORY_PROFILE.
+        let explicit = config.selected_profile(Some("public")).unwrap().unwrap();
+        assert_eq!(explicit.policy.as_deref(), Some("strict"));
+    }
+
+    #[test]
+    fn env_overrides_construct_config_without_a_file() {
+        let config = ProjectConfig::from_env(&env(&[
+            (ENV_NETWORK, "futurenet"),
+            (ENV_RPC_READ_TIMEOUT_SECS, "12"),
+        ]))
+        .unwrap();
+        let resolved = config.resolved(None, None).unwrap();
+        assert_eq!(resolved.project.network, "futurenet");
+        assert_eq!(resolved.rpc.read_timeout_secs, 12);
+        assert_eq!(resolved.rpc.connect_timeout_secs, 10);
+    }
+
+    #[test]
+    fn invalid_env_values_name_the_variable_without_leaking_secrets() {
+        let cases = [
+            (env(&[(ENV_NETWORK, "devnet")]), ENV_NETWORK, "secret-token"),
+            (
+                env(&[(ENV_PROFILE, "mainnet")]),
+                ENV_PROFILE,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_RPC_ENDPOINT, "https://user:secret-token@example.org")]),
+                ENV_RPC_ENDPOINT,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_RPC_CONNECT_TIMEOUT_SECS, "0")]),
+                ENV_RPC_CONNECT_TIMEOUT_SECS,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_RPC_READ_TIMEOUT_SECS, "soon")]),
+                ENV_RPC_READ_TIMEOUT_SECS,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_API_REQUIRE_AUTH, "maybe")]),
+                ENV_API_REQUIRE_AUTH,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_API_RATE_LIMIT, "0")]),
+                ENV_API_RATE_LIMIT,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_API_RATE_WINDOW_SECS, "0")]),
+                ENV_API_RATE_WINDOW_SECS,
+                "secret-token",
+            ),
+            (
+                env(&[(ENV_CI_FAIL_ON, "MATCH")]),
+                ENV_CI_FAIL_ON,
+                "secret-token",
+            ),
+        ];
+        for (snapshot, variable, secret) in cases {
+            // An unrelated secret in the environment must never appear in the
+            // error text, which should name only the offending variable.
+            let mut snapshot = snapshot;
+            snapshot.insert("OBSERVATORY_API_KEY".to_string(), secret.to_string());
+            let error = ProjectConfig::from_env(&snapshot).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains(variable), "{variable}: {message}");
+            assert!(!message.contains(secret), "{variable}: {message}");
+        }
     }
 }

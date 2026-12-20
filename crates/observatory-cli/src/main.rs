@@ -1089,23 +1089,16 @@ struct LoadedConfig {
 }
 
 fn load_config(cli: &Cli) -> Result<LoadedConfig> {
+    let env = observatory_platform::process_env_overrides();
     if let Some(path) = &cli.config {
         return Ok(LoadedConfig {
-            project: observatory_platform::ProjectConfig::from_path(path)?,
+            project: observatory_platform::ProjectConfig::from_path_with_env(path, &env)?,
             path: Some(path.clone()),
         });
     }
     let directory = std::env::current_dir().map_err(ObservatoryError::Io)?;
-    match observatory_platform::ProjectConfig::discover(&directory)? {
-        Some((path, project)) => Ok(LoadedConfig {
-            project,
-            path: Some(path),
-        }),
-        None => Ok(LoadedConfig {
-            project: observatory_platform::ProjectConfig::default(),
-            path: None,
-        }),
-    }
+    let (path, project) = observatory_platform::ProjectConfig::discover_with_env(&directory, &env)?;
+    Ok(LoadedConfig { project, path })
 }
 
 fn resolve_network(

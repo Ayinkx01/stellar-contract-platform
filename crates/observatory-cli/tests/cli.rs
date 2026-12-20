@@ -1197,6 +1197,86 @@ fn config_show_renders_text_and_json_for_selected_profile() {
 }
 
 #[test]
+fn config_show_applies_env_overrides_below_cli_profile_flag() {
+    let config = config_fixture();
+    let path = config.path().to_str().unwrap();
+    let output = binary()
+        .env("OBSERVATORY_PROFILE", "testnet")
+        .env("OBSERVATORY_NETWORK", "public")
+        .env("OBSERVATORY_RPC_ENDPOINT", "https://env.example.org/rpc")
+        .env("OBSERVATORY_RPC_CONNECT_TIMEOUT_SECS", "11")
+        .env("OBSERVATORY_RPC_READ_TIMEOUT_SECS", "22")
+        .env("OBSERVATORY_API_REQUIRE_AUTH", "true")
+        .env("OBSERVATORY_API_RATE_LIMIT", "99")
+        .env("OBSERVATORY_API_RATE_WINDOW_SECS", "45")
+        .env("OBSERVATORY_CI_FAIL_ON", "ERROR, MISMATCH")
+        .args(["config", "show", "--config", path, "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let document: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let data = &document["data"];
+    assert_eq!(data["profile"], "testnet");
+    assert_eq!(data["project"]["network"], "public");
+    assert_eq!(data["analysis"]["compatibility_policy"], "lenient");
+    assert_eq!(data["rpc"]["endpoint"], "https://env.example.org/rpc");
+    assert_eq!(data["rpc"]["connect_timeout_secs"], 11);
+    assert_eq!(data["rpc"]["read_timeout_secs"], 22);
+    assert_eq!(data["api"]["require_auth"], serde_json::json!(true));
+    assert_eq!(data["api"]["rate_limit"]["limit"], 99);
+    assert_eq!(data["api"]["rate_limit"]["window_secs"], 45);
+    assert_eq!(
+        data["ci"]["fail_on"],
+        serde_json::json!(["ERROR", "MISMATCH"])
+    );
+
+    // The explicit --profile flag outranks OBSERVATORY_PROFILE.
+    let output = binary()
+        .env("OBSERVATORY_PROFILE", "testnet")
+        .args([
+            "config",
+            "show",
+            "--config",
+            path,
+            "--profile",
+            "public",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let document: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let data = &document["data"];
+    assert_eq!(data["profile"], "public");
+    assert_eq!(data["analysis"]["compatibility_policy"], "strict");
+}
+
+#[test]
+fn config_show_rejects_invalid_env_override_by_name() {
+    let config = config_fixture();
+    let path = config.path().to_str().unwrap();
+    binary()
+        .env("OBSERVATORY_RPC_ENDPOINT", "not-a-url")
+        .args(["config", "show", "--config", path])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("OBSERVATORY_RPC_ENDPOINT"));
+
+    binary()
+        .env("OBSERVATORY_API_API_KEY", "unrelated-secret")
+        .env("OBSERVATORY_API_REQUIRE_AUTH", "maybe")
+        .args(["config", "show", "--config", path])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("OBSERVATORY_API_REQUIRE_AUTH"))
+        .stderr(predicate::str::contains("unrelated-secret").not());
+}
+
+#[test]
 fn config_show_changes_when_switching_profiles() {
     let config = config_fixture();
     let path = config.path().to_str().unwrap();
